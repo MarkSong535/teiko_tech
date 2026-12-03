@@ -1,21 +1,19 @@
 # Immune Cell Analysis for Loblaw Bio
 
-This report covers the five-population PBMC panel in `cell-count.csv` and one question: does baseline immune composition predict miraclib response?
-
-It mostly does not. Relative frequencies at baseline separate responders from non-responders no better than chance. The one baseline signal that holds up is total measured cell yield: responders have more measured cells per sample. The CD4 T-cell result is significant under one analysis and not under another, so it is a lead rather than a finding.
+One question about the five-population PBMC panel in `cell-count.csv`: does baseline immune composition predict miraclib response? Mostly no. Relative frequencies at baseline separate the groups no better than chance. Total measured cell yield is the signal that holds: responders have more measured cells per sample. CD4 T-cell percentages differ across visits in one analysis and not another, so that result stays exploratory.
 
 ## Findings for Barry Zuckerkorn
 
-- **Baseline relative frequencies do not separate the groups.** Testing the five-population composition as a whole gave p = 0.631, and a baseline model built on composition alone reached a pooled held-out AUROC of 0.510.
-- **Total measured cells are the strongest baseline signal.** Adjusted for project, age, and sex, responders had about 3,627 more measured cells per sample (95% CI 2,701 to 4,553). Total count on its own reached a pooled AUROC of 0.662 across the two held-out projects. The same direction appeared in all 12 project, condition, and treatment groups with recorded responses, so it is not specific to the melanoma PBMC miraclib cohort.
-- **The CD4 T-cell result depends on the analysis.** The subject-level rank test that the pipeline runs gave Holm-adjusted p = 0.062. A comparison of adjusted mean frequencies across all visits, run as a sensitivity analysis, gave +0.65 percentage points in responders (95% CI +0.22 to +1.09, Holm-adjusted p = 0.018). The baseline-only difference was +0.18 points with an interval that crosses zero, and the across-visit estimate includes follow-up measurements.
-- **Three baseline ratios showed nothing.** CD4/CD8, NK/CD8, and monocytes over measured lymphocytes all had absolute rank-biserial effects below 0.06 and Holm-adjusted p of 0.634 or higher.
+- **Total measured cells are the strongest baseline signal.** Adjusted for project, age, and sex, responders had about 3,627 more measured cells per sample (95% CI 2,701 to 4,553). Total count alone reached a pooled held-out AUROC of 0.662, and the same direction appeared in all 12 project, condition, and treatment groups with recorded responses.
+- **Relative frequencies do not separate the groups.** The joint baseline composition test gave p = 0.631, and composition alone reached a pooled held-out AUROC of 0.510. Three baseline ratios, CD4/CD8, NK/CD8, and monocytes over measured lymphocytes, all had absolute rank-biserial effects below 0.06 and Holm-adjusted p of 0.634 or higher.
+- **CD4 T-cell percentages were slightly higher in responders when averaged across visits.** The exploratory mean difference was +0.65 percentage points (95% CI +0.22 to +1.09, Holm-adjusted p = 0.036 across ten comparisons). Baseline alone was +0.18 points (95% CI −0.58 to +0.94), and the subject-level rank test gave Holm-adjusted p = 0.062. The across-visit estimate includes follow-up measurements.
+- **Quintazide does not appear in the data.** The 3,500 subjects record miraclib (1,565), phauximab (1,461), or no treatment (474); a quintazide search returns nothing. That comparison cannot be made from this file.
 
 ## Data audit and cohort
 
-The database contains all 10,500 unique samples and all 52,500 original population counts, and the stored counts match the CSV by sample and by population. All 3,500 subjects have exactly one sample at each recorded visit: 0, 7, and 14. Every population count is positive, sample totals fall between 84,247 and 122,788, and the five percentages sum to 100% within floating point precision. The 1,422 samples with a blank response belong to 474 healthy untreated subjects; every treated subject has a recorded response.
+The database holds all 10,500 samples and 52,500 counts, matching `cell-count.csv` by sample and cell type. All 3,500 subjects have one sample at each of visits 0, 7, and 14. Counts are positive, totals run 84,247 to 122,788, and percentages sum to 100% within floating point precision. The 1,422 blank-response samples belong to 474 healthy untreated subjects; every treated subject has a recorded response.
 
-**Cohort.** Of 885 melanoma subjects treated with miraclib, 229 contributed whole-blood samples from `prj2`. Restricting to PBMC leaves 656 subjects, 1,968 samples across the three visits, and 656 at baseline. In this dataset `prj1` and `prj3` supplied only PBMC and `prj2` supplied only whole blood, so project and sample type cannot be separated in any comparison that involves `prj2`. That is why `prj2` is excluded from the main analysis. Recorded treatments were miraclib, phauximab, and none; there were no quintazide records.
+Of 885 melanoma subjects treated with miraclib, 229 contributed whole-blood samples from `prj2`. Restricting to PBMC leaves 656 subjects: 1,968 samples, 656 at baseline. `prj1` and `prj3` supplied only PBMC and `prj2` only whole blood, so project and sample type cannot be separated, and `prj2` is excluded from the main analysis. Recorded treatments were miraclib, phauximab, and none; no quintazide.
 
 | Project | Baseline samples and subjects | Responders | Non-responders | Female | Male | Response rate (95% Wilson CI) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -23,52 +21,11 @@ The database contains all 10,500 unique samples and all 52,500 original populati
 | prj3 | 272 | 136 | 136 | 130 | 142 | 50.0% (44.1% to 55.9%) |
 | **Total** | **656** | **331** | **325** | **312** | **344** | **50.5%** |
 
-The response groups are well matched. Mean baseline age was 64.5 in responders and 63.9 in non-responders. The groups were 44.4% and 50.8% female, which is enough of a difference to adjust for and not enough to explain the effects reported below.
+The groups are well matched: mean baseline age 64.5 versus 63.9, and 44.4% versus 50.8% female, which is adjusted for below.
 
-## Relative frequencies and changes over time
+## Total measured cell yield is the signal that holds
 
-**The pipeline test.** For each population, the pipeline compares one arithmetic mean percentage per subject across the three visits using a two-sided Mann-Whitney U test, with Holm correction across the five populations. All five populations land above the adjusted 0.05 threshold. The closest is CD4 T cells, where median subject-level frequencies were 30.21% in responders and 29.82% in non-responders (raw p = 0.0124, adjusted p = 0.0621).
-
-**Adjusted differences.** These regressions estimate the size of the differences rather than only ranking them. Effects are responder minus non-responder, in percentage points, with one observation per subject, adjusted for project, baseline age, and sex. Confidence intervals use HC3 heteroskedasticity-robust standard errors and are pointwise. The last column corrects for five tests of the three-visit averages.
-
-| Population | Baseline mean, responders | Baseline mean, non-responders | Adjusted baseline difference (95% CI) | Adjusted three-visit mean difference (95% CI) | Three-visit Holm p |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| B cell | 10.09% | 9.77% | +0.28 (−0.21 to +0.77) | −0.23 (−0.51 to +0.05) | 0.448 |
-| CD8 T cell | 24.82% | 25.00% | −0.19 (−0.92 to +0.53) | −0.06 (−0.48 to +0.35) | 0.920 |
-| CD4 T cell | 29.98% | 29.83% | +0.18 (−0.58 to +0.94) | **+0.65 (+0.22 to +1.09)** | **0.018** |
-| NK cell | 15.22% | 15.17% | +0.06 (−0.54 to +0.67) | −0.22 (−0.55 to +0.11) | 0.570 |
-| Monocyte | 19.90% | 20.22% | −0.32 (−0.99 to +0.34) | −0.14 (−0.52 to +0.23) | 0.920 |
-
-Three things about that CD4 row. It is consistent across projects, +0.60 points in `prj1` and +0.73 in `prj3`. It does not depend on covariate adjustment: an unadjusted Welch test of the same means gives raw p = 0.0045, against p = 0.0036 after adjustment. The rank test and the mean test disagree because they weight differences in the distributions differently, and the mean-based estimate comes from a sensitivity analysis, so it should be labelled exploratory.
-
-**Visit-specific contrasts.** The CD4 gap is largest at visit 7 (+1.04 points, 95% CI +0.25 to +1.83, Holm p = 0.150 across 15 population-by-visit tests) and is +0.75 points at visit 14 (95% CI −0.03 to +1.52). No visit-specific comparison survives correction.
-
-**Paired changes.** Each participant's own baseline percentage was subtracted from their own follow-up percentage. No difference in change survives Holm correction across ten tests. The smallest adjusted p was 0.206, for B-cell frequency at visit 14 (−0.84 points, 95% CI −1.55 to −0.13, pointwise). Responders and non-responders do not appear to move differently over the 14 days.
-
-**Whole-composition sensitivity.** The five proportions carry four independent dimensions, because they sum to one. A joint four-degree-of-freedom Wald test on isometric log-ratio coordinates with the same covariates gave raw p of 0.631 at baseline, 0.0616 at visit 7, 0.0406 at visit 14, 0.217 and 0.0977 for the two changes from baseline, and 0.0128 for the three-visit mean of the coordinates. None of the six joint tests survives Holm correction; the smallest adjusted p was 0.0769.
-
-## Baseline relationships among immune cell populations
-
-This section looks at how the populations relate to one another, rather than how much of each is present.
-
-The analysis used one baseline PBMC count profile per subject across `prj1` and `prj3`, and all 656 profiles contributed to the ten population pairs. The pairwise export reports Spearman ρ for measured counts and percentages, plus the standard deviation σ of the natural log of each count ratio, overall and split by response. The log ratio cancels any common multiplier within a sample, so a smaller σ means a more consistent ratio across subjects. Positive counts are used for each pair. [Lovell et al., *PLOS Computational Biology*](https://doi.org/10.1371/journal.pcbi.1004075)
-
-- **CD4 and CD8 T cells have the most stable ratio overall**, with log-ratio σ 0.307 against a range of 0.307 to 0.455 across all ten pairs. Spearman ρ is −0.238 for measured counts and −0.397 for percentages, and the shared percentage denominator amplifies that inverse pattern. A negative correlation is not evidence that one population suppresses the other.
-- **All ten log ratios are more variable in responders.** For CD4/CD8, σ is 0.326 in responders and 0.286 in non-responders. These summaries pool the projects and describe cross-subject variation only.
-
-The three exploratory ratios below describe the balance between the CD4 and CD8 T-cell compartments, NK cells relative to CD8 T cells, and monocytes relative to the four measured lymphocyte populations combined. Each row is a two-sided Mann-Whitney U test, with Holm correction across the three ratios. Positive rank-biserial effects mean higher ratios in responders. These pooled tests are unadjusted for project, age, and sex.
-
-| Baseline ratio | Responder median | Non-responder median | Rank-biserial effect | Holm p |
-| --- | ---: | ---: | ---: | ---: |
-| CD4 / CD8 T cells | 1.228 | 1.199 | +0.024 | 1.000 |
-| NK / CD8 T cells | 0.605 | 0.613 | +0.005 | 1.000 |
-| Monocytes / measured lymphocytes | 0.244 | 0.254 | −0.056 | 0.634 |
-
-These are broad PBMC counts that measure relative abundance. There are no markers for activation, exhaustion, or antigen specificity, and the CSV has no tumor tissue or tumor burden measurements. In a separate melanoma study of pembrolizumab, the reported association involved a specific activated CD8 T-cell phenotype measured against tumor burden, which is the level of detail a mechanism would need. [Huang et al., *Nature*](https://doi.org/10.1038/nature22079)
-
-## Total measured cell counts
-
-At baseline, responders averaged 101,780 measured cells (median 100,689) and non-responders averaged 98,130 (median 97,796). The adjusted difference of 3,627 cells is about 3.7% of the non-responder baseline mean. Estimated separately by project, the age- and sex-adjusted differences are +3,283 for `prj1` (95% CI +2,087 to +4,480) and +4,103 for `prj3` (95% CI +2,619 to +5,586).
+Baseline means were 101,780 measured cells in responders (median 100,689) and 98,130 in non-responders (median 97,796). The adjusted difference of 3,627 is about 3.7% of the non-responder mean. By project, the age- and sex-adjusted differences are +3,283 in `prj1` (95% CI +2,087 to +4,480) and +4,103 in `prj3` (95% CI +2,619 to +5,586).
 
 | Comparison | Adjusted difference in measured cells | 95% CI | Holm p |
 | --- | ---: | ---: | ---: |
@@ -78,44 +35,85 @@ At baseline, responders averaged 101,780 measured cells (median 100,689) and non
 | Change from baseline to visit 7 | −402 | −1,703 to +898 | 1.000 |
 | Change from baseline to visit 14 | −379 | −1,690 to +931 | 1.000 |
 
-The difference is present at every visit and does not change over time. Responders start higher and stay higher by a similar amount.
+Higher counts appear at every visit, and both change-from-baseline intervals span zero.
 
-All five baseline population counts have positive adjusted point estimates, from +413 monocytes to +1,265 CD4 T cells. In the five-test absolute-count family, CD4 T cells (Holm p = 0.015) and B cells (+642, Holm p = 0.045) clear the adjusted threshold. Absolute differences of this size are compatible with the small percentage differences, because the denominator is larger in responders.
+All five cell-type counts have positive adjusted estimates, from +413 monocytes to +1,265 CD4 T cells. CD4 (Holm p = 0.015) and B cells (+642, Holm p = 0.045) clear the five-test absolute-count threshold. Absolute differences of this size are compatible with the small percentage differences because the denominator is larger in responders.
 
-**Does it generalize?** As a specificity check, 3,026 treated subjects with recorded responses were split into 12 project, condition, and treatment groups. Age- and sex-adjusted baseline differences are positive in all 12, from +2,337 to +5,287 cells, and all 12 survive correction within this exploratory family (largest Holm p = 0.0027). The pattern holds under phauximab as well as miraclib, in carcinoma as well as melanoma, and in the whole-blood project.
+**Generalization.** Splitting 3,026 treated subjects with recorded responses into 12 project, condition, and treatment groups, all 12 adjusted baseline differences are positive, from +2,337 to +5,287 cells, and all survive correction (largest Holm p = 0.0027). The pattern holds under phauximab and miraclib, in carcinoma and melanoma, and in the whole-blood project.
 
-**What it could still mean.** Repeated total-count measurements from the same subject in the target cohort are only weakly correlated (pairwise Pearson r = 0.027 to 0.082), and the CSV carries no specimen volume, acquisition target, handling, or batch fields. Total measured cells could reflect biology, sample yield, or processing, and the available fields cannot separate those explanations. The weak within-subject correlation does argue against total count being a stable property of the participant.
+**Data quality.** Repeat measurements from the same subject correlate weakly (pairwise Pearson r = 0.027 to 0.082), and the CSV has no specimen volume, acquisition target, handling, or batch fields. Total count could reflect biology, sample yield, or processing, and the available fields cannot separate them; the weak within-subject correlation argues against total count being a stable property of the participant.
 
 ## Baseline prediction with each project held out
 
-Each model was fit on baseline subjects from one target-cohort project and scored on the other, then the projects were swapped. Predictors were standardized using training data only. Logistic models used a fixed L2 penalty of strength 1 on the summed negative log-likelihood, with the intercept left unpenalized. Relative frequencies were encoded as four Helmert isometric log-ratio coordinates. The reference model assigned the training project's response prevalence to every subject in the held-out project. No visit 7 or 14 values entered any model.
+Models train on baseline subjects from one PBMC project and score the other, then swap. Predictors are standardized on training data only; logistic fits use an L2 penalty of strength 1 with an unpenalized intercept; composition enters as four Helmert isometric log-ratio coordinates; the reference assigns the training project's prevalence.
 
 | Baseline predictors | AUROC in prj1 | AUROC in prj3 | Pooled held-out AUROC (95% CI) | Pooled Brier score |
 | --- | ---: | ---: | ---: | ---: |
 | Training prevalence | 0.500 | 0.500 | 0.496 | 0.2500 |
-| Age and sex | 0.548 | 0.528 | 0.529 (0.485 to 0.573) | 0.2495 |
-| Relative composition | 0.506 | 0.509 | 0.510 (0.467 to 0.556) | 0.2516 |
+| Age and sex | 0.548 | 0.528 | 0.529 (0.485 to 0.572) | 0.2495 |
+| Relative composition | 0.506 | 0.509 | 0.510 (0.466 to 0.554) | 0.2516 |
 | Age, sex, and composition | 0.524 | 0.519 | 0.522 (0.479 to 0.568) | 0.2516 |
-| **Total count** | **0.650** | **0.680** | **0.662 (0.621 to 0.702)** | **0.2297** |
-| Age, sex, composition, and total count | 0.634 | 0.669 | 0.648 (0.606 to 0.690) | 0.2327 |
+| **Total count** | **0.650** | **0.680** | **0.662 (0.620 to 0.702)** | **0.2297** |
+| Age, sex, composition, and total count | 0.634 | 0.669 | 0.648 (0.607 to 0.689) | 0.2327 |
+| CD4 share | 0.492 | 0.472 | 0.485 (0.443 to 0.528) | 0.2503 |
 
-Total count beats age and sex by +0.133 pooled AUROC (paired 95% CI +0.072 to +0.193). Adding demographics and composition on top of total count changes AUROC by −0.014 (95% CI −0.031 to +0.004), which is no gain. Lower Brier scores mean smaller mean squared probability error. The prevalence reference produces slightly different constant scores in the two projects, which is why its pooled AUROC reads 0.496 while each project reads 0.500.
+Total count beats age and sex by +0.133 pooled AUROC (paired 95% CI +0.076 to +0.192). Adding demographics and composition to total count changes AUROC by −0.014 (95% CI −0.031 to +0.003). The prevalence reference produces slightly different constant scores per project, hence a pooled 0.496 against 0.500 within each. Composition adds nothing beyond the total: 0.510 held out, against a reference of 0.496. Intervals use 4,000 paired bootstrap draws stratified by held-out project and response, seed 24019, and cover uncertainty in the held-out subjects only. [Prediction results](outputs/baseline_prediction.csv) · [Paired contrasts](outputs/prediction_contrasts.csv)
 
-Intervals use 4,000 paired subject bootstrap draws stratified by held-out project and response, with a fixed seed of 24019. They cover uncertainty in the held-out subjects given the fitted scores. Performance in a project that has not been seen before is unknown.
+## Relative frequencies: nothing at baseline, CD4 across visits stays exploratory
 
-These results are associations with recorded response, not causal effects. The file supplies neither response definitions and timing nor a design that supports estimating the comparative effect of treatment. The strongest baseline signal is a measured-count association shared across cohorts, with modest discrimination in the two PBMC projects available here.
+**Rank test.** The pipeline compares one mean percentage per subject across visits (two-sided Mann-Whitney U, Holm across the five cell types). No cell type clears the adjusted 0.05 threshold. CD4 T cells come closest: medians of 30.21% in responders and 29.82% in non-responders (raw p = 0.0124, adjusted p = 0.0621).
 
-## Source and reproduction
+**Joint composition.** The four-degree-of-freedom Wald test on isometric log-ratio coordinates gave raw p of 0.631 at baseline, 0.0616 at visit 7, 0.0406 at visit 14, 0.217 and 0.0977 for the two changes from baseline, and 0.0128 for the three-visit mean. None survives Holm correction; the smallest adjusted p was 0.0769.
 
-The analysis used the repository's `cell-count.csv` (SHA-256 `011373475d37417d4131d4a06efeb58df89c4adc76451a5efa48a535ed293c82`).
+**Adjusted differences.** Exploratory regressions estimate responder minus non-responder differences in percentage points, one observation per subject, adjusted for project, age, and sex, with pointwise HC3 intervals and Holm correction over all ten comparisons.
 
-Run `make setup` and then `make pipeline` to regenerate the database, summary table, subject-level rank tests, boxplots, baseline cohort counts, baseline population associations, and baseline immune-cell ratio tests.
+| Population | Baseline mean, responders | Baseline mean, non-responders | Adjusted baseline difference (95% CI) | Adjusted three-visit mean difference (95% CI) | Three-visit Holm p |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| B cell | 10.09% | 9.77% | +0.28 (−0.21 to +0.77) | −0.23 (−0.51 to +0.05) | 1.000 |
+| CD8 T cell | 24.82% | 25.00% | −0.19 (−0.92 to +0.53) | −0.06 (−0.48 to +0.35) | 1.000 |
+| CD4 T cell | 29.98% | 29.83% | +0.18 (−0.58 to +0.94) | **+0.65 (+0.22 to +1.09)** | **0.036** |
+| NK cell | 15.22% | 15.17% | +0.06 (−0.54 to +0.67) | −0.22 (−0.55 to +0.11) | 1.000 |
+| Monocyte | 19.90% | 20.22% | −0.32 (−0.99 to +0.34) | −0.14 (−0.52 to +0.23) | 1.000 |
+
+**The CD4 across-visit result, stress-tested.** The estimate was +0.60 points in `prj1` and +0.73 in `prj3`. Welch's test of the same subject averages gave raw p = 0.0045; the covariate-adjusted comparison gave raw p = 0.0036. In 50,000 residual permutations blocked by project and sex, the across-visit difference had Holm-adjusted p = 0.040 across ten percentage comparisons. Visit by visit, CD4 is largest at visit 7 (+1.04 points, 95% CI +0.25 to +1.83, Holm p = 0.150 across 15 population-by-visit tests) and +0.75 points at visit 14 (95% CI −0.03 to +1.52). Subtracting each participant's own baseline from their own follow-up, no change differs between the groups across ten tests; the smallest adjusted p was 0.206, for B cells at visit 14 (−0.84 points, 95% CI −1.55 to −0.13, pointwise). The estimate includes follow-up measurements and survives some corrections but not others, so it stays exploratory. [Frequency sensitivity](outputs/frequency_sensitivity.csv) · [Permutation checks](outputs/permutation_checks.csv)
+
+## Baseline relationships among cell populations
+
+One baseline count profile per subject; all 656 contribute to the ten pairs. The export gives Spearman ρ and the σ of each log count ratio; the log ratio cancels any common multiplier within a sample, so a smaller σ means a steadier ratio. [Lovell et al., *PLOS Computational Biology*](https://doi.org/10.1371/journal.pcbi.1004075)
+
+- CD4 and CD8 T cells hold the most stable ratio (log-ratio σ 0.307 against a range of 0.307 to 0.455 across the ten pairs). Spearman ρ is −0.238 for counts and −0.397 for percentages; the shared percentage denominator amplifies the inverse pattern, and a correlation is not evidence that one population suppresses the other.
+- All ten log ratios are more variable in responders. For CD4/CD8, σ is 0.326 versus 0.286. These summaries pool the projects and describe cross-subject variation only.
+
+The three ratios below compare the CD4 and CD8 compartments, NK cells against CD8 T cells, and monocytes against the four measured lymphocyte populations combined. Two-sided Mann-Whitney U tests, Holm across the three ratios; positive rank-biserial effects mean higher ratios in responders; unadjusted for project, age, and sex.
+
+| Baseline ratio | Responder median | Non-responder median | Rank-biserial effect | Holm p |
+| --- | ---: | ---: | ---: | ---: |
+| CD4 / CD8 T cells | 1.228 | 1.199 | +0.024 | 1.000 |
+| NK / CD8 T cells | 0.605 | 0.613 | +0.005 | 1.000 |
+| Monocytes / measured lymphocytes | 0.244 | 0.254 | −0.056 | 0.634 |
+
+## Limitations
+
+- The panel measures relative abundance of five populations. There are no markers for activation, exhaustion, or antigen specificity, and no tumor tissue or tumor burden measurements. A pembrolizumab melanoma study tied response to a specific activated CD8 T-cell phenotype measured against tumor burden; that is the resolution a mechanism would need. [Huang et al., *Nature*](https://doi.org/10.1038/nature22079)
+- Every reported effect is an association with recorded response. The file gives no response definitions, timing, or comparative design, so no effect here should be read as causal.
+- Project and sample type cannot be separated in the PBMC analysis, and the prediction intervals cover the held-out subjects only; performance in an unseen project is unknown. Total count additionally cannot be separated from sample yield or processing.
+
+## What would settle it
+
+- Re-measure total count in a fresh miraclib cohort with the response defined before measurement.
+- Add specimen volume, acquisition cell target, handling, and batch fields so total count can be normalized and separated from yield.
+- Profile activation and exhaustion markers alongside tumor burden if the goal is mechanism rather than a triage signal.
+- Pre-register the across-visit CD4 comparison before collecting new data; it currently survives Holm correction at p = 0.036 in one analysis and fails related ones.
+
+## Methods and reproduction
+
+Source: the repository's `cell-count.csv`, SHA-256 `011373475d37417d4131d4a06efeb58df89c4adc76451a5efa48a535ed293c82`. Run `make setup` then `make pipeline` to regenerate the database, report, tables, and boxplots. Adjusted differences are the `response = yes` coefficient in a model with an intercept, response, centered age, sex, and project indicators; within-project fits drop the project term, and univariate adjusted comparisons use HC3 standard errors with Student's t inference. Each CSV names its test family; seeds are fixed. [Generated report](outputs/report.md)
 
 | Artifact | Link |
 | --- | --- |
 | Response comparison | [outputs/response_comparison.csv](outputs/response_comparison.csv) |
+| Adjusted percentage comparisons | [outputs/adjusted_frequency_comparison.csv](outputs/adjusted_frequency_comparison.csv) |
 | Boxplots | [outputs/response_boxplots.html](outputs/response_boxplots.html) |
 | Baseline associations | [outputs/baseline_population_associations.csv](outputs/baseline_population_associations.csv) |
 | Baseline ratios | [outputs/baseline_response_ratios.csv](outputs/baseline_response_ratios.csv) |
-
-The covariate-adjusted regressions, joint log-ratio tests, total-count comparisons, and held-out prediction models were run separately from the pipeline, using the same SQLite `sample_summary` view joined to sample and subject metadata, with one row per subject at each visit after pivoting the five populations. The regression contrast is the coefficient for `response = yes` in a model with an intercept, response, centered age, sex, and a project indicator; within-project fits drop the project indicator. Holm adjustments apply within each stated family of tests.
+| Total-count comparisons | [outputs/total_count_comparison.csv](outputs/total_count_comparison.csv) |

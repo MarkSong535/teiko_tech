@@ -1,15 +1,20 @@
 """Streamlit dashboard for the Loblaw Bio trial data."""
 
+from math import isfinite
+
 import streamlit as st
 from psycopg import OperationalError
 
 from immune_analysis.analysis import (
     ALPHA,
     GROUP_LABELS,
+    compare_adjusted_frequencies,
     compare_responses,
+    compare_total_counts,
     quintazide_note,
     read_trial_data,
     subject_frequencies,
+    subject_visit_totals,
 )
 from immune_analysis.correlations import (
     LOG_RATIO_SD,
@@ -22,7 +27,7 @@ from immune_analysis.correlations import (
     population_associations,
 )
 from immune_analysis.database import DATABASE_PATH, POPULATIONS, database_settings, load_database
-from immune_analysis.plots import POPULATION_LABELS, association_heatmap, response_boxplots
+from immune_analysis.plots import POPULATION_LABELS, association_heatmap, baseline_total_boxplot, response_boxplots
 
 ASSOCIATION_GUIDE = {
     LOG_RATIO_SD: "A lower value means the ratio between the two cell types is steadier across subjects.",
@@ -71,9 +76,8 @@ def render_responses(responses):
     frequencies = subject_frequencies(responses)
     comparison = compare_responses(frequencies)
     significant = comparison.loc[comparison["significant"].fillna(False), "population"]
-    st.subheader("Miraclib response in melanoma PBMC samples")
     st.caption(
-        "One point per subject: their mean relative frequency across visits. "
+        "The boxplots compare each subject's mean cell-type percentage across visits in the melanoma PBMC cohort. "
         f"Two-sided Mann-Whitney U tests, Holm-corrected across the five cell types (adjusted p < {ALPHA:g})."
     )
     if significant.empty:
@@ -98,12 +102,38 @@ def render_responses(responses):
     )
 
 
+def render_adjusted_frequencies(responses):
+    adjusted = compare_adjusted_frequencies(responses)
+    st.subheader("Exploratory differences in mean cell percentages")
+    st.caption(
+        "Adjusted for project, age, and sex. Holm correction covers the five cell types at baseline and "
+        "across visits. Across-visit averages include follow-up measurements when available."
+    )
+    adjusted["population"] = adjusted["population"].map(POPULATION_LABELS)
+    for result in adjusted.loc[adjusted["holm_p_value"].lt(ALPHA)].itertuples(index=False):
+        direction = "higher" if result.adjusted_difference > 0 else "lower"
+        st.markdown(
+            f"**{result.population} ({result.time_window.lower()})** was "
+            f"**{abs(result.adjusted_difference):.2f} percentage points {direction}** in responders "
+            f"(Holm-adjusted p = {result.holm_p_value:.3f})."
+        )
+
+    columns = {
+        "time_window": "Time window",
+        "population": "Cell Type",
+        "adjusted_difference": st.column_config.NumberColumn("Difference (pp)", format="%+.2f"),
+        "ci_lower": st.column_config.NumberColumn("95% CI lower", format="%+.2f"),
+        "ci_upper": st.column_config.NumberColumn("95% CI upper", format="%+.2f"),
+        "holm_p_value": st.column_config.NumberColumn("Holm-adjusted p value", format="%.3f"),
+    }
+    st.dataframe(adjusted[list(columns)], hide_index=True, width="stretch", column_config=columns)
+
+
 def render_baseline(baseline, treatments):
-    st.subheader("Baseline melanoma PBMC samples")
-    st.caption("Treatment is miraclib and time from treatment start is 0. " + quintazide_note(treatments))
+    st.caption("Melanoma PBMC samples taken at the start of miraclib treatment. " + quintazide_note(treatments))
     projects, responses, sexes = st.columns(3)
     samples_by_project = baseline["samples_by_project"]
-    projects.metric("Baseline samples", f"{samples_by_project['samples'].sum():,}")
+    projects.markdown("**Baseline samples**")
     projects.dataframe(
         samples_by_project, hide_index=True, width="stretch",
         column_config={"project": "Project", "samples": "Samples"},
@@ -111,7 +141,7 @@ def render_baseline(baseline, treatments):
 
     subjects_by_response = baseline["subjects_by_response"].copy()
     subjects_by_response["response"] = subjects_by_response["response"].replace(GROUP_LABELS).fillna("Unknown")
-    responses.metric("Subjects by response", f"{subjects_by_response['subjects'].sum():,}")
+    responses.markdown("**Subjects by response**")
     responses.dataframe(
         subjects_by_response, hide_index=True, width="stretch",
         column_config={"response": "Response", "subjects": "Subjects"},
@@ -119,16 +149,44 @@ def render_baseline(baseline, treatments):
 
     subjects_by_sex = baseline["subjects_by_sex"].copy()
     subjects_by_sex["sex"] = subjects_by_sex["sex"].replace({"F": "Female", "M": "Male"})
-    sexes.metric("Subjects by sex", f"{subjects_by_sex['subjects'].sum():,}")
+    sexes.markdown("**Subjects by sex**")
     sexes.dataframe(
         subjects_by_sex, hide_index=True, width="stretch",
         column_config={"sex": "Sex", "subjects": "Subjects"},
     )
 
 
+def render_baseline_totals(responses):
+    st.subheader("Total cells measured at baseline")
+    totals = subject_visit_totals(responses)
+    baseline = totals[0].dropna()
+    if baseline.empty:
+        st.info("This cohort has no baseline counts with a recorded response.")
+        return
+
+    result = compare_total_counts(totals).iloc[0]
+    if result["responders"] and result["nonresponders"]:
+        st.markdown(
+            f"Responders averaged **{result['responder_mean']:,.0f}** measured cells per sample. "
+            f"Non-responders averaged **{result['nonresponder_mean']:,.0f}**."
+        )
+    if isfinite(result["adjusted_difference"]):
+        st.markdown(
+            f"**Adjusted difference {result['adjusted_difference']:+,.0f} cells** "
+            f"(95% CI {result['ci_lower']:+,.0f} to {result['ci_upper']:+,.0f}, "
+            f"Holm-adjusted p = {result['holm_p_value']:.3g})."
+        )
+        st.caption(
+            "Exploratory comparison adjusted for project, age, and sex. Holm correction covers the three "
+            "visits and two changes from baseline. Measured counts can reflect sample yield or processing."
+        )
+    else:
+        st.info("There are too few usable observations to estimate the adjusted difference.")
+    st.plotly_chart(baseline_total_boxplot(baseline), width="stretch", config={"displaylogo": False})
+
+
 def render_correlations(responses):
-    st.subheader("Relationships between cell types at baseline")
-    st.caption("One baseline profile per subject: melanoma, PBMC, miraclib, with a recorded response.")
+    st.caption("One baseline PBMC profile per subject with melanoma and a recorded response to miraclib.")
     counts = baseline_counts(responses)
     if counts.empty:
         st.info("This cohort has no baseline profiles.")
@@ -167,7 +225,6 @@ def render_correlations(responses):
 def main():
     st.set_page_config(page_title="Loblaw Bio · Immune Cell Analysis", layout="wide")
     st.title("Immune Cell Analysis")
-    st.caption("Loblaw Bio clinical trial data")
     try:
         if database_settings() is None and not DATABASE_PATH.exists() and not DATABASE_PATH.is_symlink():
             with st.spinner("Building cell-count.db from cell-count.csv"):
@@ -186,8 +243,10 @@ def main():
         render_overview(data.summary)
     with response:
         render_responses(data.responses)
+        render_adjusted_frequencies(data.responses)
     with baseline:
         render_baseline(data.baseline, data.treatments)
+        render_baseline_totals(data.responses)
     with correlations:
         render_correlations(data.responses)
 

@@ -65,3 +65,19 @@ def response_boxplots(frequencies):
         legend=dict(orientation="h", x=0, y=1.08, yanchor="bottom"),
     )
     return figure
+
+
+def baseline_total_boxplot(counts):
+    responses = counts.index.get_level_values("response")
+    figure = go.Figure([
+        go.Box(
+            x=counts[responses == response], name=label,
+            marker_color=GROUP_COLORS[response], boxpoints=False, xhoverformat=",.0f",
+        )
+        for response, label in GROUP_LABELS.items()
+    ])
+    figure.update_xaxes(title_text="Total measured cells per sample", tickformat=",d")
+    figure.update_layout(
+        template="plotly_white", height=280, showlegend=False, margin=dict(l=10, r=20, t=15, b=50),
+    )
+    return figure

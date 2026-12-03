@@ -14,7 +14,10 @@ import numpy as np
 import pandas as pd
 import psycopg
 
-from immune_analysis.analysis import compare_responses, holm_adjust, read_trial_data, subject_frequencies
+from immune_analysis.analysis import (
+    compare_adjusted_frequencies, compare_responses, compare_total_counts, holm_adjust, read_trial_data,
+    subject_frequencies, subject_visit_totals,
+)
 from immune_analysis.correlations import (
     LOG_RATIO_SD, baseline_counts, compare_baseline_ratios, population_associations,
 )
@@ -22,7 +25,7 @@ from immune_analysis.database import (
     POPULATIONS, ROOT, SCHEMA_MARKER, SOURCE_PATH, check_postgres_schema, connect_postgres_for_import,
     create_database, load_database, read_database, read_sqlite, verify_import,
 )
-from immune_analysis.report import OUTPUT_PATH
+from immune_analysis.report import OUTPUT_PATH, write_reports
 
 
 class _FakeResult:
@@ -84,7 +87,7 @@ class PostgresProvisioningTests(unittest.TestCase):
 class PipelineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.data = read_trial_data()
+        cls.data = read_trial_data(include_samples=True)
 
     def test_database_covers_every_input_sample(self):
         with SOURCE_PATH.open(newline="") as source:
@@ -207,6 +210,17 @@ class PipelineTests(unittest.TestCase):
         np.testing.assert_allclose(holm_adjust([0.03, 0.01, 0.95, 0.02]), [0.06, 0.04, 0.95, 0.06])
         np.testing.assert_allclose(holm_adjust([0.60, 0.70]), [1.0, 1.0])
 
+    def test_adjusted_frequencies_distinguish_baseline_from_averaged_visits(self):
+        adjusted = compare_adjusted_frequencies(self.data.responses)
+        self.assertEqual(len(adjusted), 10)
+        self.assertTrue(adjusted["responders"].eq(331).all())
+        self.assertTrue(adjusted["nonresponders"].eq(325).all())
+        significant = adjusted.loc[adjusted["holm_p_value"].lt(0.05)]
+        self.assertEqual(significant[["time_window", "population"]].values.tolist(), [["Across visits", "cd4_t_cell"]])
+        cd4 = significant.iloc[0]
+        self.assertAlmostEqual(cd4["adjusted_difference"], 0.65399, places=5)
+        self.assertAlmostEqual(cd4["holm_p_value"], 0.03560, places=5)
+
     def test_baseline_breakdown(self):
         expected = {
             "samples_by_project": {"prj1": 384, "prj3": 272},
@@ -238,12 +252,33 @@ class PipelineTests(unittest.TestCase):
         zero_denominator = counts.assign(cd8_t_cell=0)
         self.assertTrue(compare_baseline_ratios(zero_denominator).iloc[:2]["holm_p_value"].isna().all())
 
+    def test_total_count_comparisons_reproduce_the_reported_effects(self):
+        totals = subject_visit_totals(self.data.responses)
+        self.assertEqual(totals.shape, (656, 3))
+        self.assertTrue(totals.index.is_unique)
+        comparisons = compare_total_counts(totals)
+        baseline = comparisons.iloc[0]
+        self.assertEqual((baseline["responders"], baseline["nonresponders"]), (331, 325))
+        np.testing.assert_allclose(
+            baseline[["adjusted_difference", "ci_lower", "ci_upper"]].to_numpy(dtype=float),
+            [3626.65, 2700.76, 4552.54], atol=0.01,
+        )
+        self.assertAlmostEqual(baseline["holm_p_value"] / 2.7e-13, 1, places=3)
+        self.assertTrue(comparisons.iloc[3:]["holm_p_value"].eq(1).all())
+
+        totals[7] = np.nan
+        missing_visit = compare_total_counts(totals)
+        self.assertTrue(missing_visit.loc[[1, 3], "holm_p_value"].isna().all())
+
     def test_report_exports(self):
         summary = pd.read_csv(OUTPUT_PATH / "sample_summary.csv")
         pd.testing.assert_frame_equal(summary, self.data.summary)
         frequencies = subject_frequencies(self.data.responses)
         comparisons = pd.read_csv(OUTPUT_PATH / "response_comparison.csv")
         pd.testing.assert_frame_equal(comparisons, compare_responses(frequencies), check_dtype=False)
+        pd.testing.assert_frame_equal(
+            pd.read_csv(OUTPUT_PATH / "adjusted_frequency_comparison.csv"), compare_adjusted_frequencies(self.data.responses),
+        )
         html = (OUTPUT_PATH / "response_boxplots.html").read_text()
         self.assertIn("Plotly.newPlot", html)
         for name, table in self.data.baseline.items():
@@ -256,3 +291,23 @@ class PipelineTests(unittest.TestCase):
         pd.testing.assert_frame_equal(
             pd.read_csv(OUTPUT_PATH / "baseline_response_ratios.csv"), compare_baseline_ratios(counts),
         )
+        pd.testing.assert_frame_equal(
+            pd.read_csv(OUTPUT_PATH / "total_count_comparison.csv"),
+            compare_total_counts(subject_visit_totals(self.data.responses)),
+        )
+
+    def test_full_report_rerun_matches_existing_exports(self):
+        with TemporaryDirectory() as directory:
+            destination = Path(directory)
+            tables = write_reports(self.data, destination)
+            self.assertTrue(tables["data_audit"].iloc[0]["counts_match_source"])
+            self.assertAlmostEqual(tables["composition_tests"].iloc[0]["p_value"], 0.631494, places=5)
+            total = tables["baseline_prediction"].query("predictors == 'Total count' and held_out_project == 'Pooled'")
+            self.assertAlmostEqual(total.iloc[0]["auroc"], 0.662338, places=5)
+            self.assertEqual(len(tables["permutation_checks"]), 16)
+            report = (destination / "report.md").read_text(encoding="utf-8")
+            self.assertIn("**No cell type** met the Holm-adjusted threshold", report)
+            self.assertIn("[Prediction results by project](baseline_prediction.csv)", report)
+            for artifact in sorted(destination.iterdir()):
+                with self.subTest(file=artifact.name):
+                    self.assertEqual(artifact.read_bytes(), (OUTPUT_PATH / artifact.name).read_bytes())
