@@ -7,7 +7,9 @@ import pandas as pd
 from scipy.linalg import helmert
 from scipy.stats import chi2, ttest_ind
 
-from .analysis import SUBJECT_PROFILE_KEYS, VISITS, adjusted_response_difference, holm_adjust, response_design
+from .analysis import (
+    SUBJECT_PROFILE_KEYS, VISITS, adjust_families, adjusted_response_difference, response_design,
+)
 from .database import POPULATIONS
 
 PERMUTATION_SEED = 24019
@@ -35,15 +37,6 @@ def visit_contrasts(profiles):
 
 def average_visits(profiles):
     return profiles.T.groupby(level=1, sort=False).mean().T
-
-
-def adjust_families(rows):
-    results = pd.DataFrame(rows)
-    if not results.empty:
-        results["holm_p_value"] = results.groupby("family", sort=False)["p_value"].transform(
-            lambda p: holm_adjust(p.fillna(1))
-        ).where(results["p_value"].notna())
-    return results
 
 
 def frequency_sensitivity(profiles):

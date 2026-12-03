@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import mannwhitneyu
 
-from .analysis import GROUP_LABELS, holm_adjust
+from .analysis import GROUP_LABELS, adjust_p_values
 from .database import POPULATIONS
 
 SPEARMAN_COUNTS = "Spearman ρ of measured counts"
@@ -75,6 +75,5 @@ def compare_baseline_ratios(counts):
             "rank_biserial": rank_biserial, "p_value": p_value,
         })
     results = pd.DataFrame(rows)
-    p_values = results["p_value"]
-    results["holm_p_value"] = pd.Series(holm_adjust(p_values.fillna(1))).where(p_values.notna())
+    results["holm_p_value"] = adjust_p_values(results["p_value"])
     return results

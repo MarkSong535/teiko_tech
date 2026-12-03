@@ -7,12 +7,16 @@ import numpy as np
 import pandas as pd
 from scipy.stats import binomtest
 
-from .analysis import ALPHA, COHORT, SUBJECT_PROFILE_KEYS, VISITS, quintazide_note
+from .analysis import ALPHA, COHORT, GROUP_LABELS, SUBJECT_PROFILE_KEYS, VISITS, quintazide_note
 from .correlations import LOG_RATIO_SD
 from .database import POPULATIONS, SOURCE_PATH
 from .exploratory import PERMUTATION_DRAWS, PERMUTATION_SEED
-from .plots import POPULATION_LABELS
+from .plots import OUTCOME_LABELS, POPULATION_LABELS
 from .prediction import BOOTSTRAP_DRAWS, BOOTSTRAP_SEED
+from .timecourse import (
+    AVERAGE_ALL, AVERAGE_TWO, BASELINE_PREDICTORS, INTERACTION_FAMILY, MODEL_TWO, OUTCOMES, SINGLE_VISIT,
+    TOTAL_CHANGE_TWO, TOTAL_OUTCOME, TREND_FAMILY,
+)
 
 
 def baseline_project_details(samples):
@@ -79,12 +83,141 @@ def markdown_table(headers, rows):
     ])
 
 
+MISSING = "n/a"
+
+
 def number(value, spec):
-    return format(value, spec) if isfinite(value) else "—"
+    return format(value, spec) if isfinite(value) else MISSING
 
 
 def interval(lower, upper, spec):
-    return f"{number(lower, spec)} to {number(upper, spec)}" if isfinite(lower) and isfinite(upper) else "—"
+    return f"{number(lower, spec)} to {number(upper, spec)}" if isfinite(lower) and isfinite(upper) else MISSING
+
+
+UNIT_SPECS = {"measured cells": "+,.0f", "percentage points": "+.2f"}
+UNIT_WORDS = {"measured cells": "cells", "percentage points": "points"}
+
+
+def _value(value, unit, spec=None):
+    return number(value, spec or UNIT_SPECS[unit])
+
+
+def visit_trend_section(tables):
+    trends = tables["visit_trends"]
+    tested = trends.dropna(subset=["p_value"])
+    if tested.empty:
+        return ["The available visits do not support a trend estimate. [Visit trends](visit_trends.csv)"]
+    pooled = trends.loc[trends["contrast"].eq(TREND_FAMILY)]
+    follow_up = trends.loc[trends["contrast"].eq(INTERACTION_FAMILY)]
+    follow_by = follow_up.set_index("outcome")
+    cleared = trends["holm_p_value"].lt(ALPHA).sum()
+
+    def smallest(frame):
+        p_values = frame["p_value"].dropna()
+        if p_values.empty:
+            return "unavailable"
+        row = frame.loc[p_values.idxmin()]
+        spec = UNIT_SPECS[row.unit]
+        return (
+            f"{OUTCOME_LABELS[row.outcome]} at {_value(row.slope_per_14_days, row.unit)} {UNIT_WORDS[row.unit]} "
+            f"per 14 days (95% CI {interval(row.ci_lower, row.ci_upper, spec)}, "
+            f"raw p = {number(row.p_value, '.4g')}, Holm-adjusted p = {number(row.holm_p_value, '.4g')})"
+        )
+
+    return [
+        "The regressions use the available samples from visits 0, 7, and 14, with standard errors clustered by "
+        "subject and adjustment for project, age, and sex. "
+        "Percentage changes are in percentage points and the time unit is 14 days. Holm correction covers the five "
+        f"populations and the measured total within each contrast. [Visit trends](visit_trends.csv)",
+        markdown_table(
+            [
+                "Measure", "Change per 14 days, both arms", "95% CI", "Holm p",
+                "Extra change in responders", "95% CI", "Holm p",
+            ],
+            ((OUTCOME_LABELS[row.outcome], _value(row.slope_per_14_days, row.unit),
+              interval(row.ci_lower, row.ci_upper, UNIT_SPECS[row.unit]), number(row.holm_p_value, ".4g"),
+              _value(follow_by.loc[row.outcome, "slope_per_14_days"], row.unit),
+              interval(follow_by.loc[row.outcome, "ci_lower"], follow_by.loc[row.outcome, "ci_upper"], UNIT_SPECS[row.unit]),
+              number(follow_by.loc[row.outcome, "holm_p_value"], ".4g")) for row in pooled.itertuples(index=False)),
+        ),
+        f"{cleared} of {len(tested)} tests in the two families cleared the adjusted threshold of {ALPHA:g}. "
+        f"Across both arms the smallest p-value is {smallest(pooled)}. For the arm difference it is {smallest(follow_up)}. "
+        "Follow-up samples were drawn after treatment began, so a slope mixes the treatment period with the "
+        "baseline difference. These are exploratory.",
+    ]
+
+
+def visit_consistency_section(tables):
+    rows = tables["visit_consistency"].set_index("outcome")
+    if rows["intraclass_correlation"].isna().all():
+        return ["The complete visit profiles do not support a consistency estimate. [Visit consistency](visit_consistency.csv)"]
+    total = rows.loc[TOTAL_OUTCOME]
+    retest_column = f"test_retest_r_visit_{VISITS[0]}_{VISITS[1]}"
+    specs = {outcome: (",.0f" if unit == "measured cells" else ".2f") for outcome, unit in OUTCOMES}
+    return [
+        "The arm mean at each visit is removed first, so these estimates describe whether a subject keeps a "
+        "personal level across draws rather than whether the two arms differ. Subject SD is the between-subject "
+        "standard deviation for three samples per subject, and the bound beside it is one-sided at 95%. "
+        "[Visit consistency](visit_consistency.csv)",
+        markdown_table(
+            [
+                "Measure", "Subject SD", "Upper 95% bound", "Spread between visits",
+                "Intraclass correlation", f"Test-retest r, visits {VISITS[0]} and {VISITS[1]}",
+            ],
+            ((OUTCOME_LABELS[outcome], number(row.subject_sd, specs[outcome]), number(row.subject_sd_upper_95, specs[outcome]),
+              number(row.within_visit_sd, specs[outcome]), number(row.intraclass_correlation, ".3f"),
+              number(getattr(row, retest_column), "+.3f")) for outcome, row in rows.iterrows()),
+        ),
+        f"Every intraclass correlation estimate is {tables['visit_consistency']['intraclass_correlation'].max():.2f} "
+        f"or lower. For the measured total, the subject-level SD estimate is {number(total.subject_sd, ',.0f')} cells "
+        f"with an upper bound of {number(total.subject_sd_upper_95, ',.0f')} cells, against "
+        f"{number(total.within_visit_sd, ',.0f')} cells of spread between two samples from the same subject and a "
+        f"{number(total.responder_minus_nonresponder_at_baseline, '+,.0f')} cell difference between the arms at "
+        f"baseline. The test-retest correlation between visits {VISITS[0]} and {VISITS[1]} is "
+        f"{number(getattr(total, retest_column), '+.3f')}. With no subject-level consistency, averaging repeat "
+        "samples from one subject removes measurement spread rather than revealing a personal set point.",
+    ]
+
+
+def replicate_prediction_section(tables):
+    pooled = tables["replicate_prediction"].query("held_out_project == 'Pooled'")
+    if pooled.empty:
+        return ["Prediction needs complete visit profiles from both response groups in at least two projects. "
+                "[Replicate prediction](replicate_prediction.csv)"]
+    by_name = pooled.set_index("predictors")
+    reference = by_name.loc[BASELINE_PREDICTORS]
+    two_draws, three_draws = by_name.loc[AVERAGE_TWO], by_name.loc[AVERAGE_ALL]
+    fitted_two, change_two = by_name.loc[MODEL_TWO], by_name.loc[TOTAL_CHANGE_TWO]
+    last_visit = by_name.loc[SINGLE_VISIT[VISITS[2]]]
+
+    def gain(row):
+        return (f"paired gain {number(row.gain_vs_baseline_auroc, '+.3f')}, 95% CI "
+                f"{interval(row.gain_ci_lower, row.gain_ci_upper, '+.3f')}")
+
+    return [
+        "Models train on one project and score the other, as in the baseline prediction above, using measured cell "
+        "totals from one, two, or three samples per subject. The latest visit column names the most recent "
+        f"measurement a predictor uses; visits {VISITS[1]} and {VISITS[2]} fall during treatment, so a predictor "
+        "that relies on them describes monitoring rather than selection at entry. "
+        "[Replicate prediction](replicate_prediction.csv)",
+        markdown_table(
+            [
+                "Total-count predictors", "Latest visit", "Pooled held-out AUROC", "95% CI",
+                "Gain over visit 0", "Gain 95% CI", "Brier score",
+            ],
+            ((row.predictors, row.measured_at, number(row.auroc, ".3f"), interval(row.ci_lower, row.ci_upper, ".3f"),
+              number(row.gain_vs_baseline_auroc, "+.3f"), interval(row.gain_ci_lower, row.gain_ci_upper, "+.3f"),
+              number(row.brier, ".4f")) for row in pooled.itertuples(index=False)),
+        ),
+        f"Measured cell yield at visit {VISITS[0]} ranks held-out response at {number(reference.auroc, '.3f')}, and a "
+        f"single later sample is no better ({number(last_visit.auroc, '.3f')} using visit {VISITS[2]} alone). "
+        f"Averaging two samples reaches {number(two_draws.auroc, '.3f')} ({gain(two_draws)}), and three samples "
+        f"reach {number(three_draws.auroc, '.3f')} ({gain(three_draws)}). A model fitted on the same measurements "
+        f"lands within {abs(fitted_two.auroc - two_draws.auroc):.3f} of the plain average, so the improvement comes "
+        "from averaging out measurement spread rather than from information that accrues over time. Change scores "
+        f"carry little: {change_two.name} scores {number(change_two.auroc, '.3f')}. The same two projects that "
+        "chose this predictor set are the ones being scored, so the gain still needs a fresh cohort.",
+    ]
 
 
 def render_report(data, tables):
@@ -99,13 +232,17 @@ def render_report(data, tables):
         f"**{', '.join(significant)}** met the Holm-adjusted threshold of {ALPHA:g}."
         if len(significant) else f"**No cell type** met the Holm-adjusted threshold of {ALPHA:g}."
     )
+    if rank_tests["p_value"].isna().all():
+        rank_summary = "The rank tests require usable percentages from both response groups."
     cohort_subjects = data.responses[SUBJECT_PROFILE_KEYS].drop_duplicates()
-    response_groups = cohort_subjects.groupby("response")
-    demographics = markdown_table(
-        ["Response", "Subjects", "Mean age", "Female"],
-        ((response, len(group), f"{group['age'].mean():.1f}", f"{group['sex'].eq('F').mean():.1%}")
-         for response, group in response_groups),
-    )
+    demographics_rows = []
+    for response, label in GROUP_LABELS.items():
+        subjects = cohort_subjects[cohort_subjects["response"].eq(response)]
+        if len(subjects):
+            demographics_rows.append(
+                (label, len(subjects), f"{subjects['age'].mean():.1f}", f"{subjects['sex'].eq('F').mean():.1%}")
+            )
+    demographics = markdown_table(["Response", "Subjects", "Mean age", "Female"], demographics_rows)
 
     sections = [
         "# Immune cell analysis for Loblaw Bio",
@@ -120,7 +257,10 @@ def render_report(data, tables):
     ]
     if "source_sha256" in audit.index:
         verified = "matched" if audit.counts_match_source else "differed from"
-        sections.append(f"The stored counts {verified} `cell-count.csv` by sample and cell type. SHA-256 `{audit.source_sha256}`.")
+        sections.append(
+            f"The stored counts {verified} `cell-count.csv` by sample and cell type. "
+            f"SHA-256 `{audit.source_sha256}`."
+        )
 
     sections.extend([
         "## Miraclib response in melanoma PBMC samples",
@@ -182,12 +322,15 @@ def render_report(data, tables):
     composition = tables["composition_tests"]
     composition_baseline = composition.loc[composition["comparison"].eq("Baseline"), "p_value"].iloc[0]
     associations = tables["baseline_population_associations"]
-    pairs = associations.loc[associations["metric"].eq(LOG_RATIO_SD) & associations["response"].eq("all")].dropna(subset=["value"])
+    pairs = associations.loc[
+        associations["metric"].eq(LOG_RATIO_SD) & associations["response"].eq("all")
+    ].dropna(subset=["value"])
     sections.append(
         f"The joint baseline composition test gave raw p = {number(composition_baseline, '.4g')}. "
         f"{composition['holm_p_value'].lt(ALPHA).sum()} of the six composition tests and "
         f"{tables['baseline_response_ratios']['holm_p_value'].lt(ALPHA).sum()} of the three baseline ratio tests "
-        "met the adjusted threshold. [Joint composition tests](composition_tests.csv) · [Baseline ratios](baseline_response_ratios.csv)"
+        "met the adjusted threshold. [Joint composition tests](composition_tests.csv) · "
+        "[Baseline ratios](baseline_response_ratios.csv)"
     )
     if not pairs.empty:
         pair = pairs.loc[pairs["value"].idxmin()]
@@ -219,6 +362,12 @@ def render_report(data, tables):
             ((row.predictors, number(row.auroc, ".3f"), interval(row.ci_lower, row.ci_upper, ".3f"),
               number(row.brier, ".4f")) for row in pooled_prediction.itertuples(index=False)),
         ) if not pooled_prediction.empty else "Prediction requires at least two projects with both response groups.",
+        "## Measurements after the first treatment dose",
+        *visit_trend_section(tables),
+        "### Whether a subject keeps their own level",
+        *visit_consistency_section(tables),
+        "### Prediction from one draw and from three",
+        *replicate_prediction_section(tables),
         "## Reproduce this report",
         "Run `make pipeline` to refresh the database and regenerate this report and the linked files, then "
         "`make test` to verify the pipeline and dashboard.",

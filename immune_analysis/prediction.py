@@ -2,9 +2,9 @@
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import minimize
-from scipy.special import expit
 from scipy.stats import rankdata
+from sklearn.linear_model import LogisticRegression
+from sklearn.preprocessing import StandardScaler
 
 from .exploratory import composition_coordinates
 
@@ -15,26 +15,12 @@ PENALTY_STRENGTH = 1.0
 
 def logistic_predictions(features, outcomes, train):
     """Standardize on the training project and fit an L2-penalized logistic model."""
-    center = features[train].mean(axis=0)
-    scale = features[train].std(axis=0)
-    standardized = (features - center) / np.where(scale > 0, scale, 1)
-    design = np.column_stack((np.ones(len(outcomes)), standardized))
-    training, observed = design[train], outcomes[train]
-
-    def objective(coefficients):
-        logits = training @ coefficients
-        penalty = np.r_[0.0, coefficients[1:]] * PENALTY_STRENGTH
-        loss = (np.logaddexp(0, logits) - observed * logits).sum() + 0.5 * (coefficients @ penalty)
-        gradient = training.T @ (expit(logits) - observed) + penalty
-        return loss, gradient
-
-    fit = minimize(
-        objective, np.zeros(design.shape[1]), method="L-BFGS-B", jac=True,
-        options={"ftol": 1e-13, "gtol": 1e-10},
+    scaler = StandardScaler()
+    model = LogisticRegression(
+        C=1 / PENALTY_STRENGTH, solver="lbfgs", tol=1e-10, max_iter=1_000,
     )
-    if not fit.success:
-        raise RuntimeError(f"Baseline logistic fit failed to converge: {fit.message}")
-    return expit(design[~train] @ fit.x)
+    model.fit(scaler.fit_transform(features[train]), outcomes[train])
+    return model.predict_proba(scaler.transform(features[~train]))[:, 1]
 
 
 def auroc(scores, observed):

@@ -1,4 +1,4 @@
-"""Response boxplots and population-pair heatmaps."""
+"""Response boxplots, visit trend lines, and population-pair heatmaps."""
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -7,9 +7,11 @@ from plotly.subplots import make_subplots
 from .analysis import GROUP_LABELS
 from .correlations import LOG_RATIO_SD
 from .database import POPULATIONS
+from .timecourse import TOTAL_OUTCOME
 
 POPULATION_LABELS = dict(zip(POPULATIONS, ("B cell", "CD8 T cell", "CD4 T cell", "NK cell", "Monocyte")))
 GROUP_COLORS = {"yes": "#007E83", "no": "#B05231"}
+OUTCOME_LABELS = {**POPULATION_LABELS, TOTAL_OUTCOME: "Total measured cells"}
 
 
 def association_heatmap(pairs, metric, log_sd_max):
@@ -63,6 +65,34 @@ def response_boxplots(frequencies):
         height=290 * rows,
         margin=dict(l=35, r=20, b=30, t=80),
         legend=dict(orientation="h", x=0, y=1.08, yanchor="bottom"),
+    )
+    return figure
+
+
+def visit_trend_chart(series, *, unit):
+    """Mean measured value per arm at each visit, on a shared axis."""
+    numeric = unit == "measured cells"
+    figure = go.Figure()
+    for response, label in GROUP_LABELS.items():
+        arm = series.loc[series["response"] == response].sort_values("time_from_treatment_start")
+        figure.add_trace(go.Scatter(
+            x=arm["time_from_treatment_start"], y=arm["value"], mode="lines+markers", name=label,
+            marker=dict(color=GROUP_COLORS[response], size=9), line=dict(color=GROUP_COLORS[response], width=2),
+            hovertemplate="%{x} d<br>" + ("%{y:,.0f}" if numeric else "%{y:.2f}%") + f"<extra>{label}</extra>",
+        ))
+    visits = sorted(series["time_from_treatment_start"].unique())
+    figure.update_xaxes(
+        title_text="Days from the first treatment dose", tickmode="array", tickvals=list(visits),
+        range=[min(visits) - 1.2, max(visits) + 1.2],
+    )
+    figure.update_yaxes(
+        title_text="Mean measured cells per sample" if numeric else "Mean relative frequency",
+        tickformat=",d" if numeric else "",
+        ticksuffix="" if numeric else "%",
+    )
+    figure.update_layout(
+        template="plotly_white", height=310, margin=dict(l=10, r=20, t=15, b=45),
+        legend=dict(orientation="h", x=0, y=1.12, yanchor="bottom"),
     )
     return figure
 

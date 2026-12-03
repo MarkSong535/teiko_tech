@@ -1,9 +1,9 @@
 """Streamlit dashboard for the Loblaw Bio trial data."""
 
 from math import isfinite
+from sqlite3 import DatabaseError
 
 import streamlit as st
-from psycopg import OperationalError
 
 from immune_analysis.analysis import (
     ALPHA,
@@ -26,8 +26,31 @@ from immune_analysis.correlations import (
     compare_baseline_ratios,
     population_associations,
 )
-from immune_analysis.database import DATABASE_PATH, POPULATIONS, database_settings, load_database
-from immune_analysis.plots import POPULATION_LABELS, association_heatmap, baseline_total_boxplot, response_boxplots
+from immune_analysis.database import DATABASE_PATH, POPULATIONS
+from immune_analysis.exploratory import visit_profiles
+from immune_analysis.plots import (
+    OUTCOME_LABELS,
+    POPULATION_LABELS,
+    association_heatmap,
+    baseline_total_boxplot,
+    response_boxplots,
+    visit_trend_chart,
+)
+from immune_analysis.prediction import evaluate_baseline_prediction
+from immune_analysis.timecourse import (
+    INTERACTION_FAMILY,
+    OUTCOMES,
+    REPLICATE_COLUMNS,
+    TREND_FAMILY,
+    arm_visit_means,
+    evaluate_replicate_prediction,
+    subject_visit_panel,
+    visit_consistency,
+    visit_trends,
+)
+
+UNIT_WORDS = {"measured cells": "cells", "percentage points": "percentage points"}
+TREND_LABELS = {TREND_FAMILY: "Change across both arms", INTERACTION_FAMILY: "Extra change in responders"}
 
 ASSOCIATION_GUIDE = {
     LOG_RATIO_SD: "A lower value means the ratio between the two cell types is steadier across subjects.",
@@ -80,7 +103,9 @@ def render_responses(responses):
         "The boxplots compare each subject's mean cell-type percentage across visits in the melanoma PBMC cohort. "
         f"Two-sided Mann-Whitney U tests, Holm-corrected across the five cell types (adjusted p < {ALPHA:g})."
     )
-    if significant.empty:
+    if comparison["p_value"].isna().all():
+        st.info("The rank tests require usable percentages from both response groups.")
+    elif significant.empty:
         st.info("No cell types met the adjusted significance threshold.")
     else:
         names = ", ".join(significant.map(POPULATION_LABELS))
@@ -185,6 +210,140 @@ def render_baseline_totals(responses):
     st.plotly_chart(baseline_total_boxplot(baseline), width="stretch", config={"displaylogo": False})
 
 
+def render_prediction(predictions, contrasts, replicates):
+    st.caption(
+        "Logistic models train on baseline measurements from one project and score the other. AUROC near 0.50 is "
+        "chance-level ranking, and a lower Brier score means smaller prediction error. The intervals cover the "
+        "held-out subjects only, so a project never seen before could score differently."
+    )
+    pooled = predictions.loc[predictions["held_out_project"].eq("Pooled")].set_index("predictors")
+    if {"Total count", "Age and sex", "Relative composition"} <= set(pooled.index):
+        total, demographics, composition = (pooled.loc[name] for name in ("Total count", "Age and sex", "Relative composition"))
+        first, second, third = st.columns(3)
+        first.metric(
+            "Total count AUROC", f"{total['auroc']:.3f}",
+            f"95% CI {total['ci_lower']:.3f} to {total['ci_upper']:.3f}",
+        )
+        second.metric(
+            "Age and sex", f"{demographics['auroc']:.3f}",
+            f"{total['auroc'] - demographics['auroc']:+.3f} behind total count",
+        )
+        third.metric(
+            "Relative composition", f"{composition['auroc']:.3f}",
+            f"{total['auroc'] - composition['auroc']:+.3f} behind total count",
+        )
+        st.caption(
+            "This is discrimination between recorded responders and non-responders among treated patients. It is not "
+            "a treatment-specific biomarker claim: the file holds no untreated melanoma comparator, and the same two "
+            "projects both chose these predictors and scored them."
+        )
+
+    show_projects = st.toggle("Show scores per held-out project", key="prediction_by_project")
+    rows = predictions if show_projects else predictions.loc[predictions["held_out_project"].eq("Pooled")]
+    st.dataframe(
+        rows[["predictors", "held_out_project", "subjects", "auroc", "ci_lower", "ci_upper", "brier"]],
+        hide_index=True, width="stretch", column_config={
+            "predictors": "Baseline predictors", "held_out_project": "Held out",
+            "auroc": st.column_config.NumberColumn("AUROC", format="%.3f"),
+            "ci_lower": st.column_config.NumberColumn("CI lower", format="%.3f"),
+            "ci_upper": st.column_config.NumberColumn("CI upper", format="%.3f"),
+            "brier": st.column_config.NumberColumn("Brier score", format="%.4f"),
+        },
+    )
+    if not contrasts.empty:
+        st.caption("Paired AUROC differences on the same held-out subjects.")
+        st.dataframe(contrasts, hide_index=True, width="stretch", column_config={
+            "comparison": "Comparison",
+            "auroc_difference": st.column_config.NumberColumn("AUROC difference", format="%+.3f"),
+            "ci_lower": st.column_config.NumberColumn("CI lower", format="%.3f"),
+            "ci_upper": st.column_config.NumberColumn("CI upper", format="%.3f"),
+        })
+
+    st.subheader("More samples from the same subject")
+    st.caption(
+        "The same held-out design scored on total measured cells from one, two, or three samples per subject. "
+        f"Visits 7 and 14 fall during treatment, so a predictor that uses them describes monitoring rather than "
+        "selection at entry. The gain column compares each row with the visit-0 total on the same subjects."
+    )
+    st.dataframe(
+        replicates.loc[replicates["held_out_project"].eq("Pooled"), REPLICATE_COLUMNS],
+        hide_index=True, width="stretch", column_config={
+            "predictors": "Total-count predictors", "measured_at": st.column_config.NumberColumn("Latest visit"),
+            "auroc": st.column_config.NumberColumn("AUROC", format="%.3f"),
+            "ci_lower": st.column_config.NumberColumn("CI lower", format="%.3f"),
+            "ci_upper": st.column_config.NumberColumn("CI upper", format="%.3f"),
+            "brier": st.column_config.NumberColumn("Brier score", format="%.4f"),
+            "gain_vs_baseline_auroc": st.column_config.NumberColumn("Gain over visit 0", format="%+.3f"),
+            "gain_ci_lower": st.column_config.NumberColumn("Gain CI lower", format="%+.3f"),
+            "gain_ci_upper": st.column_config.NumberColumn("Gain CI upper", format="%+.3f"),
+        },
+    )
+
+
+def render_timecourse(trends, consistency, means):
+    if not means["value"].notna().any():
+        st.info("There are no response-cohort measurements for visits 0, 7, or 14.")
+        return
+    st.caption(
+        "The analysis follows the response cohort across the available samples at visits 0, 7, and 14. Slopes adjust "
+        "for project, age, and sex, use standard errors clustered by subject, and cover 14 days. Holm correction runs "
+        "across the five populations and the measured total within each contrast. Follow-up samples were drawn after "
+        "treatment began."
+    )
+    st.dataframe(
+        trends.assign(contrast=trends["contrast"].map(TREND_LABELS), outcome=trends["outcome"].map(OUTCOME_LABELS)),
+        hide_index=True, width="stretch", column_config={
+            "contrast": "Contrast", "outcome": "Measure", "unit": "Unit",
+            "slope_per_14_days": st.column_config.NumberColumn("Change per 14 days", format="%.3f"),
+            "ci_lower": st.column_config.NumberColumn("CI lower", format="%.3f"),
+            "ci_upper": st.column_config.NumberColumn("CI upper", format="%.3f"),
+            "p_value": st.column_config.NumberColumn("Raw p", format="%.4g"),
+            "holm_p_value": st.column_config.NumberColumn("Holm-adjusted p", format="%.4g"),
+            "observations": st.column_config.NumberColumn("Samples"),
+        },
+    )
+
+    st.subheader("Two arms across the treatment period")
+    units = dict(OUTCOMES)
+    choice = st.selectbox(
+        "Measure", [column for column, _ in OUTCOMES], index=len(POPULATIONS),
+        format_func=lambda column: OUTCOME_LABELS[column],
+    )
+    st.plotly_chart(
+        visit_trend_chart(means.loc[means["outcome"].eq(choice)], unit=units[choice]),
+        width="stretch", config={"displaylogo": False},
+    )
+    st.caption(
+        "Lines are arm means at each visit. "
+        + "; ".join(
+            f"{TREND_LABELS[row.contrast]} {row.slope_per_14_days:+.3f} {UNIT_WORDS[row.unit]} per 14 days "
+            f"(95% CI {row.ci_lower:+.3f} to {row.ci_upper:+.3f}, Holm-adjusted p = {row.holm_p_value:.3g})"
+            for row in trends.loc[trends["outcome"].eq(choice)].itertuples(index=False)
+        ) + "."
+    )
+
+    st.subheader("Whether a subject keeps their own level")
+    st.caption(
+        "Arm means at each visit are removed first, so these figures describe consistency across samples of the same "
+        "subject. Subject SD is the between-subject SD over three samples, and the bound beside it is one-sided at "
+        "95%. An intraclass correlation near zero means repeat samples of one subject look like independent draws."
+    )
+    st.dataframe(
+        consistency.assign(outcome=consistency["outcome"].map(OUTCOME_LABELS)),
+        hide_index=True, width="stretch", column_config={
+            "outcome": "Measure", "unit": "Unit",
+            "responder_minus_nonresponder_at_baseline": st.column_config.NumberColumn("Arm gap at baseline", format="%.3f"),
+            "subject_sd": st.column_config.NumberColumn("Subject SD", format="%.3f"),
+            "subject_sd_upper_95": st.column_config.NumberColumn("Upper 95%% bound", format="%.3f"),
+            "within_visit_sd": st.column_config.NumberColumn("Spread between visits", format="%.3f"),
+            "intraclass_correlation": st.column_config.NumberColumn("Intraclass correlation", format="%.3f"),
+            "test_retest_r_visit_0_7": st.column_config.NumberColumn("Test-retest r, visits 0 and 7", format="%.3f"),
+            "test_retest_r_visit_0_14": st.column_config.NumberColumn("Test-retest r, visits 0 and 14", format="%.3f"),
+            "test_retest_r_visit_7_14": st.column_config.NumberColumn("Test-retest r, visits 7 and 14", format="%.3f"),
+        },
+    )
+
+
 def render_correlations(responses):
     st.caption("One baseline PBMC profile per subject with melanoma and a recorded response to miraclib.")
     counts = baseline_counts(responses)
@@ -194,8 +353,10 @@ def render_correlations(responses):
 
     associations = population_associations(counts)
     measure_column, group_column = st.columns(2)
-    metric = measure_column.selectbox("Association measure", METRICS)
-    group = group_column.selectbox("Response group", tuple(RESPONSE_GROUPS), format_func=RESPONSE_GROUPS.get)
+    metric = measure_column.selectbox("Association measure", METRICS, key="association_measure")
+    group = group_column.selectbox(
+        "Response group", tuple(RESPONSE_GROUPS), format_func=RESPONSE_GROUPS.get, key="association_response",
+    )
     st.caption(ASSOCIATION_GUIDE[metric])
     selection = associations.loc[associations["metric"].eq(metric) & associations["response"].eq(group)]
     log_sd_max = associations.loc[associations["metric"].eq(LOG_RATIO_SD), "value"].max()
@@ -219,25 +380,46 @@ def render_correlations(responses):
         "holm_p_value": st.column_config.NumberColumn("Holm-adjusted p value", format="%.4g"),
     }
     st.dataframe(ratios[list(ratio_columns)], hide_index=True, width="stretch", column_config=ratio_columns)
-    st.caption("These counts describe relative abundance in blood. The dataset has no functional markers and no tumor measurements.")
+    st.caption(
+        "These counts describe relative abundance in blood. The dataset has no functional markers "
+        "and no tumor measurements."
+    )
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def trial_view(database_path, fingerprint):
+    """Read a database version once and build the dashboard tables from its snapshot."""
+    data = read_trial_data(database_path)
+    panel = subject_visit_panel(data.responses)
+    counts = visit_profiles(data.responses, "count")
+    predictions, contrasts = evaluate_baseline_prediction(counts[0])
+    return {
+        "data": data,
+        "trends": visit_trends(panel),
+        "consistency": visit_consistency(panel),
+        "means": arm_visit_means(panel),
+        "predictions": predictions,
+        "contrasts": contrasts,
+        "replicates": evaluate_replicate_prediction(data.responses),
+    }
 
 
 def main():
     st.set_page_config(page_title="Loblaw Bio · Immune Cell Analysis", layout="wide")
     st.title("Immune Cell Analysis")
     try:
-        if database_settings() is None and not DATABASE_PATH.exists() and not DATABASE_PATH.is_symlink():
-            with st.spinner("Building cell-count.db from cell-count.csv"):
-                load_database(database_path=DATABASE_PATH)
-        data = read_trial_data()
-    except (FileNotFoundError, ValueError) as error:
+        version = DATABASE_PATH.stat()
+        view = trial_view(DATABASE_PATH, (version.st_ino, version.st_mtime_ns, version.st_size))
+    except FileNotFoundError:
+        st.error("The SQLite database is missing. Run `make pipeline` to build it from cell-count.csv.")
+        return
+    except (OSError, ValueError, DatabaseError) as error:
         st.error(str(error))
         return
-    except OperationalError:
-        st.error("Could not connect to PostgreSQL. Check the database connection settings in .env.")
-        return
-    overview, response, baseline, correlations = st.tabs([
-        "Sample overview", "Miraclib response", "Baseline cohort", "Immune correlations",
+    data = view["data"]
+    overview, response, baseline, prediction, timecourse, correlations = st.tabs([
+        "Sample overview", "Miraclib response", "Baseline cohort", "Response prediction", "Change over visits",
+        "Immune correlations",
     ])
     with overview:
         render_overview(data.summary)
@@ -247,6 +429,10 @@ def main():
     with baseline:
         render_baseline(data.baseline, data.treatments)
         render_baseline_totals(data.responses)
+    with prediction:
+        render_prediction(view["predictions"], view["contrasts"], view["replicates"])
+    with timecourse:
+        render_timecourse(view["trends"], view["consistency"], view["means"])
     with correlations:
         render_correlations(data.responses)
 

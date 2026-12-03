@@ -20,7 +20,6 @@ test:
 	$(ENV_PYTHON) -m unittest discover -s tests -v
 
 # Generated files only. The source CSV, .env, and .venv stay where they are.
-# A PostgreSQL schema left half built needs its own drop, see the README.
 clean:
 	rm -rf outputs cell-count.db
 	find . -name __pycache__ -type d -not -path './$(VENV)/*' -exec rm -rf {} +

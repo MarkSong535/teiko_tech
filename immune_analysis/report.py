@@ -15,6 +15,7 @@ from .exploratory import (
 from .plots import response_boxplots
 from .prediction import evaluate_baseline_prediction
 from .report_text import baseline_project_details, dataset_audit, render_report
+from .timecourse import evaluate_replicate_prediction, subject_visit_panel, visit_consistency, visit_trends
 
 OUTPUT_PATH = ROOT / "outputs"
 
@@ -25,6 +26,7 @@ def report_tables(data, frequencies):
     percentage_profiles = visit_profiles(data.responses, "percentage")
     count_profiles = visit_profiles(data.responses, "count")
     predictions, prediction_contrasts = evaluate_baseline_prediction(count_profiles[0])
+    panel = subject_visit_panel(data.responses)
     return {
         "data_audit": dataset_audit(data),
         "sample_summary": data.summary,
@@ -42,6 +44,9 @@ def report_tables(data, frequencies):
         "permutation_checks": permutation_checks(percentage_profiles, count_profiles),
         "baseline_prediction": predictions,
         "prediction_contrasts": prediction_contrasts,
+        "visit_trends": visit_trends(panel),
+        "visit_consistency": visit_consistency(panel),
+        "replicate_prediction": evaluate_replicate_prediction(data.responses),
     }
 
 

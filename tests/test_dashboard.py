@@ -1,11 +1,21 @@
 """Run dashboard.py against the database from make pipeline and check what it renders."""
 
+import base64
 import json
 import unittest
 
+import numpy as np
 from streamlit.testing.v1 import AppTest
 
 from immune_analysis.database import ROOT
+
+
+def plotted(trace, field):
+    """Read a plotly series, which arrives base64-encoded when it holds numpy values."""
+    series = trace[field]
+    if isinstance(series, dict):
+        return np.frombuffer(base64.b64decode(series["bdata"]), dtype=series["dtype"]).tolist()
+    return list(series)
 
 
 class DashboardTests(unittest.TestCase):
@@ -13,7 +23,8 @@ class DashboardTests(unittest.TestCase):
         app = AppTest.from_file(str(ROOT / "dashboard.py"), default_timeout=20).run()
         self.assertFalse(app.exception)
         self.assertEqual([tab.label for tab in app.tabs], [
-            "Sample overview", "Miraclib response", "Baseline cohort", "Immune correlations",
+            "Sample overview", "Miraclib response", "Baseline cohort", "Response prediction", "Change over visits",
+            "Immune correlations",
         ])
         overview = app.dataframe[0].value
         self.assertEqual(overview.shape, (10_500, 12))
@@ -26,11 +37,10 @@ class DashboardTests(unittest.TestCase):
             "nk_cell_count", "nk_cell_percentage",
             "monocyte_count", "monocyte_percentage",
         ])
-        chart = app.get("plotly_chart")[0]
+        chart = app.tabs[1].get("plotly_chart")[0]
         traces = json.loads(chart.proto.spec)["data"]
         self.assertEqual(len(traces), 10)
         self.assertTrue(all(trace["type"] == "box" for trace in traces))
-        self.assertFalse(app.metric)
         baseline_tables = {
             ("project", "samples"): ("Baseline samples", {"prj1": 384, "prj3": 272}),
             ("response", "subjects"): ("Subjects by response", {"Responder": 331, "Non-responder": 325}),
@@ -40,7 +50,7 @@ class DashboardTests(unittest.TestCase):
             table = next(table.value for table in app.dataframe if tuple(table.value.columns) == columns)
             self.assertEqual(dict(table.itertuples(index=False, name=None)), counts)
             self.assertTrue(any(item.value == f"**{label}**" for item in app.markdown))
-        baseline_chart = json.loads(app.get("plotly_chart")[1].proto.spec)["data"]
+        baseline_chart = json.loads(app.tabs[2].get("plotly_chart")[0].proto.spec)["data"]
         self.assertEqual([trace["name"] for trace in baseline_chart], ["Responder", "Non-responder"])
         self.assertTrue(any("Adjusted difference +3,627 cells" in item.value for item in app.markdown))
         self.assertTrue(any("CD4 T cell (across visits)" in item.value for item in app.markdown))
@@ -68,18 +78,40 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertTrue(app.dataframe[0].value.empty)
 
+    def test_prediction_and_timecourse_tabs(self):
+        app = AppTest.from_file(str(ROOT / "dashboard.py"), default_timeout=20).run()
+        self.assertFalse(app.exception)
+        metrics = {metric.label: metric.value for metric in app.tabs[3].get("metric")}
+        self.assertEqual(metrics["Total count AUROC"], "0.662")
+        self.assertEqual(metrics["Age and sex"], "0.529")
+        tables = [table.value for table in app.tabs[3].get("arrow_data_frame")]
+        self.assertEqual([len(table) for table in tables], [7, 2, 11])
+        self.assertAlmostEqual(tables[2].query("predictors == 'Mean of visits 0, 7, and 14'").auroc.iloc[0], 0.758805, places=5)
+
+        traces = json.loads(app.tabs[4].get("plotly_chart")[0].proto.spec)["data"]
+        self.assertEqual([trace["name"] for trace in traces], ["Responder", "Non-responder"])
+        self.assertEqual([sorted(plotted(trace, "x")) for trace in traces], [[0, 7, 14]] * 2)
+        self.assertEqual([len(plotted(trace, "y")) for trace in traces], [3, 3])
+        consistency = app.tabs[4].get("arrow_data_frame")[-1].value
+        self.assertEqual(len(consistency), 6)
+        self.assertTrue(consistency["intraclass_correlation"].eq(0).all())
+        total = consistency.loc[consistency["outcome"] == "Total measured cells"].iloc[0]
+        self.assertLess(total["subject_sd_upper_95"], total["within_visit_sd"])
+        self.assertAlmostEqual(total["subject_sd_upper_95"], 882.47, places=1)
+
     def test_correlation_filters_and_ratio_table(self):
         app = AppTest.from_file(str(ROOT / "dashboard.py"), default_timeout=20).run()
-        charts = app.get("plotly_chart")
-        self.assertEqual(json.loads(charts[2].proto.spec)["data"][0]["type"], "heatmap")
+        self.assertFalse(app.exception)
+        chart = app.tabs[-1].get("plotly_chart")[0]
+        self.assertEqual(json.loads(chart.proto.spec)["data"][0]["type"], "heatmap")
         ratios = app.dataframe[-1].value
         self.assertEqual(len(ratios), 3)
         self.assertTrue(ratios["holm_p_value"].gt(0.05).all())
 
-        app.selectbox[0].select("Spearman ρ of percentages")
-        app.selectbox[1].select("yes").run()
+        app.selectbox(key="association_measure").select("Spearman ρ of percentages")
+        app.selectbox(key="association_response").select("yes").run()
         self.assertFalse(app.exception)
-        heatmap = json.loads(app.get("plotly_chart")[2].proto.spec)["data"][0]
+        heatmap = json.loads(app.tabs[-1].get("plotly_chart")[0].proto.spec)["data"][0]
         self.assertEqual(heatmap["zmin"], -1)
         self.assertEqual(heatmap["colorbar"]["title"]["text"], "Spearman ρ")
         self.assertTrue(app.dataframe[-1].value.equals(ratios))

@@ -1,10 +1,11 @@
 # Immune Cell Analysis for Loblaw Bio
 
-One question about the five-population PBMC panel in `cell-count.csv`: does baseline immune composition predict miraclib response? Mostly no. Relative frequencies at baseline separate the groups no better than chance. Total measured cell yield is the signal that holds: responders have more measured cells per sample. CD4 T-cell percentages differ across visits in one analysis and not another, so that result stays exploratory.
+One question about the five-population PBMC panel in `cell-count.csv`: does baseline immune composition predict miraclib response? Mostly no. Relative frequencies at baseline separate the groups no better than chance. Total measured cell yield is the signal that holds: responders have more measured cells per sample, and averaging the three draws per subject raises held-out discrimination to 0.759 once the two on-treatment draws are included. CD4 T-cell percentages differ across visits in one analysis and not another, so that result stays exploratory.
 
 ## Findings for Barry Zuckerkorn
 
 - **Total measured cells are the strongest baseline signal.** Adjusted for project, age, and sex, responders had about 3,627 more measured cells per sample (95% CI 2,701 to 4,553). Total count alone reached a pooled held-out AUROC of 0.662, and the same direction appeared in all 12 project, condition, and treatment groups with recorded responses.
+- **Three draws from the same subject sharpen that signal.** Averaging the total measured cells across visits 0, 7, and 14 raised held-out AUROC from 0.662 to 0.759 (paired gain +0.096, 95% CI +0.061 to +0.135). The follow-up draws were taken during treatment, so that version of the predictor belongs to monitoring rather than selection at entry.
 - **Relative frequencies do not separate the groups.** The joint baseline composition test gave p = 0.631, and composition alone reached a pooled held-out AUROC of 0.510. Three baseline ratios, CD4/CD8, NK/CD8, and monocytes over measured lymphocytes, all had absolute rank-biserial effects below 0.06 and Holm-adjusted p of 0.634 or higher.
 - **CD4 T-cell percentages were slightly higher in responders when averaged across visits.** The exploratory mean difference was +0.65 percentage points (95% CI +0.22 to +1.09, Holm-adjusted p = 0.036 across ten comparisons). Baseline alone was +0.18 points (95% CI −0.58 to +0.94), and the subject-level rank test gave Holm-adjusted p = 0.062. The across-visit estimate includes follow-up measurements.
 - **Quintazide does not appear in the data.** The 3,500 subjects record miraclib (1,565), phauximab (1,461), or no treatment (474); a quintazide search returns nothing. That comparison cannot be made from this file.
@@ -41,7 +42,7 @@ All five cell-type counts have positive adjusted estimates, from +413 monocytes 
 
 **Generalization.** Splitting 3,026 treated subjects with recorded responses into 12 project, condition, and treatment groups, all 12 adjusted baseline differences are positive, from +2,337 to +5,287 cells, and all survive correction (largest Holm p = 0.0027). The pattern holds under phauximab and miraclib, in carcinoma and melanoma, and in the whole-blood project.
 
-**Data quality.** Repeat measurements from the same subject correlate weakly (pairwise Pearson r = 0.027 to 0.082), and the CSV has no specimen volume, acquisition target, handling, or batch fields. Total count could reflect biology, sample yield, or processing, and the available fields cannot separate them; the weak within-subject correlation argues against total count being a stable property of the participant.
+**Data quality.** Repeat draws from the same subject barely track each other: pairwise Pearson r between visits runs 0.027 to 0.082, and after the arm mean at each visit is removed every intraclass correlation estimate is 0.000. For the measured total, the subject-level SD is estimated at 0 cells with a one-sided 95% upper bound of 882 cells, against 5,972 cells of spread between two draws from the same subject. The CSV has no specimen volume, acquisition target, handling, or batch fields, so biology, sample yield, and processing cannot be separated; the within-subject evidence argues against total count being a stable property of the participant.
 
 ## Baseline prediction with each project held out
 
@@ -58,6 +59,24 @@ Models train on baseline subjects from one PBMC project and score the other, the
 | CD4 share | 0.492 | 0.472 | 0.485 (0.443 to 0.528) | 0.2503 |
 
 Total count beats age and sex by +0.133 pooled AUROC (paired 95% CI +0.076 to +0.192). Adding demographics and composition to total count changes AUROC by −0.014 (95% CI −0.031 to +0.003). The prevalence reference produces slightly different constant scores per project, hence a pooled 0.496 against 0.500 within each. Composition adds nothing beyond the total: 0.510 held out, against a reference of 0.496. Intervals use 4,000 paired bootstrap draws stratified by held-out project and response, seed 24019, and cover uncertainty in the held-out subjects only. [Prediction results](outputs/baseline_prediction.csv) · [Paired contrasts](outputs/prediction_contrasts.csv)
+
+## Three draws from the same subject
+
+Every subject in the response cohort has one sample at each of visits 0, 7, and 14, so the same people can be followed across the treatment period instead of only compared at entry.
+
+**Averaging draws is the part that helps.** Holding projects out exactly as above, the same total-count predictor scores much better when it averages more draws of the same subject.
+
+| Total-count predictor | Latest draw | Pooled held-out AUROC | 95% CI | Gain over visit 0 |
+| --- | ---: | ---: | ---: | ---: |
+| Total count at visit 0 | 0 | 0.662 | 0.620 to 0.702 | reference |
+| Total count at visit 14 | 14 | 0.647 | 0.606 to 0.686 | −0.016 (−0.073 to +0.045) |
+| Mean of visits 0 and 7 | 7 | 0.712 | 0.671 to 0.750 | **+0.050 (+0.019 to +0.083)** |
+| Mean of visits 0, 7, and 14 | 14 | **0.759** | 0.723 to 0.794 | **+0.096 (+0.061 to +0.135)** |
+| Change from visit 0 to 14 | 14 | 0.482 | 0.438 to 0.525 | −0.180 (−0.230 to −0.130) |
+
+A logistic model fitted on the two raw draws scores 0.713 against 0.712 for their plain average, so the improvement comes from averaging out measurement spread rather than from information that accumulates over time. Because visits 7 and 14 fall during treatment, a predictor that uses them is a monitoring tool, not an enrollment screen. The gain also comes from the same two projects that chose this predictor set, so it still needs a fresh cohort. [Replicate prediction](outputs/replicate_prediction.csv)
+
+**Nothing moves over the treatment period.** Slopes across visits 0 to 14 adjust for project, age, and sex and use standard errors clustered by subject, with Holm correction over the five populations and the measured total in each family. None of the twelve tests clears the adjusted threshold. The closest are a CD4 T-cell rise of +0.63 percentage points per 14 days across both arms (95% CI +0.08 to +1.17, raw p = 0.024, adjusted p = 0.143) and a B-cell fall of 0.86 points per 14 days specific to responders (95% CI −1.56 to −0.15, raw p = 0.017, adjusted p = 0.101). Follow-up draws were taken after dosing, so a slope mixes the treatment period with the baseline difference. [Visit trends](outputs/visit_trends.csv)
 
 ## Relative frequencies: nothing at baseline, CD4 across visits stays exploratory
 
@@ -100,14 +119,14 @@ The three ratios below compare the CD4 and CD8 compartments, NK cells against CD
 
 ## What would settle it
 
-- Re-measure total count in a fresh miraclib cohort with the response defined before measurement.
+- Re-measure total count in a fresh miraclib cohort with the response defined before measurement, and take two or three baseline draws per participant so the averaging gain can be tested before treatment rather than during it.
 - Add specimen volume, acquisition cell target, handling, and batch fields so total count can be normalized and separated from yield.
 - Profile activation and exhaustion markers alongside tumor burden if the goal is mechanism rather than a triage signal.
 - Pre-register the across-visit CD4 comparison before collecting new data; it currently survives Holm correction at p = 0.036 in one analysis and fails related ones.
 
 ## Methods and reproduction
 
-Source: the repository's `cell-count.csv`, SHA-256 `011373475d37417d4131d4a06efeb58df89c4adc76451a5efa48a535ed293c82`. Run `make setup` then `make pipeline` to regenerate the database, report, tables, and boxplots. Adjusted differences are the `response = yes` coefficient in a model with an intercept, response, centered age, sex, and project indicators; within-project fits drop the project term, and univariate adjusted comparisons use HC3 standard errors with Student's t inference. Each CSV names its test family; seeds are fixed. [Generated report](outputs/report.md)
+Source: the repository's `cell-count.csv`, SHA-256 `011373475d37417d4131d4a06efeb58df89c4adc76451a5efa48a535ed293c82`. Run `make setup` then `make pipeline` to regenerate the database, report, tables, and boxplots. Adjusted differences are the `response = yes` coefficient in a model with an intercept, response, centered age, sex, and project indicators; within-project fits drop the project term, and univariate adjusted comparisons use HC3 standard errors with Student's t inference. Visit slopes use the same covariates with standard errors clustered by subject; consistency estimates subtract the arm mean at each visit, and the upper bound on subject-level SD is one-sided at 95% from the F distribution. Each CSV names its test family; seeds are fixed. [Generated report](outputs/report.md)
 
 | Artifact | Link |
 | --- | --- |
@@ -117,3 +136,6 @@ Source: the repository's `cell-count.csv`, SHA-256 `011373475d37417d4131d4a06efe
 | Baseline associations | [outputs/baseline_population_associations.csv](outputs/baseline_population_associations.csv) |
 | Baseline ratios | [outputs/baseline_response_ratios.csv](outputs/baseline_response_ratios.csv) |
 | Total-count comparisons | [outputs/total_count_comparison.csv](outputs/total_count_comparison.csv) |
+| Visit trends | [outputs/visit_trends.csv](outputs/visit_trends.csv) |
+| Visit consistency | [outputs/visit_consistency.csv](outputs/visit_consistency.csv) |
+| Repeated-draw prediction | [outputs/replicate_prediction.csv](outputs/replicate_prediction.csv) |

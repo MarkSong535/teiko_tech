@@ -1,12 +1,10 @@
 # Loblaw Bio immune cell analysis
 
-Immune cell counts from the Loblaw Bio trial. The pipeline loads `cell-count.csv` into a database, compares relative frequencies between miraclib responders and non-responders in the melanoma PBMC cohort, and writes the tables and plots that the Streamlit dashboard reads.
+The pipeline loads `cell-count.csv` into SQLite, compares relative frequencies between miraclib responders and non-responders in the melanoma PBMC cohort, and writes analysis tables and plots. The Streamlit dashboard reads the same SQLite database and uses the same analysis functions.
 
 ## Quickstart
 
-Put `cell-count.csv` in the repository root, next to `Makefile`. Git ignores the CSV, so every fresh checkout or Codespace needs its own copy.
-
-The default SQLite setup works without a `.env` file. To use PostgreSQL, copy `.env.example` to `.env`, set `DATABASE_BACKEND=postgres`, and fill in `POSTGRES_HOST`, `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_KEY` before running the pipeline. [PostgreSQL setup](#use-postgresql)
+Put the assignment's `cell-count.csv` in the repository root, next to `Makefile`. Each fresh checkout needs its own copy of this file. The SQLite workflow needs no credentials or `.env` file.
 
 Run these commands from the repository root with `make` and Python 3.11. If `python3` points to another version, use `make setup PYTHON=python3.11` for the first command.
 
@@ -16,23 +14,30 @@ make pipeline
 make dashboard
 ```
 
-While the server is running, open the dashboard at [localhost:8501](http://localhost:8501). A different port: `make dashboard PORT=8502`.
+While the server is running, open the [dashboard on localhost](http://localhost:8501). To use port 8502, run `make dashboard PORT=8502`.
 
-`make setup` installs the dependencies into `.venv`, and every other target uses that interpreter. `make pipeline` loads the CSV and writes the reports to `outputs/`; with the default settings it creates `cell-count.db` in the repository root. For the bare commands instead, run `source .venv/bin/activate` first, then `python load_data.py` and `python -m immune_analysis.report`. Run `python load_data.py` without activating and it re-executes into `.venv`.
+`make setup` installs the pinned dependencies into `.venv`. `make pipeline` builds `cell-count.db` in the repository root and writes the analysis to `outputs/`. The assignment's `python load_data.py` command also builds the database on its own using Python 3.11's standard library. To regenerate the report separately, run `.venv/bin/python -m immune_analysis.report`.
 
 ## Run in GitHub Codespaces
 
-Open the repository in a Codespace and follow the Quickstart, including uploading `cell-count.csv` to the repository root. The dev container provides Python 3.11 and forwards port 8501. Once the server is running, open **Ports → Dashboard (8501) → Open in Browser** to use the URL assigned to your Codespace. [GitHub Codespaces port forwarding](https://docs.github.com/en/codespaces/developing-in-a-codespace/forwarding-ports-in-your-codespace)
+Open the repository in a Codespace and follow the Quickstart, including uploading `cell-count.csv` to the repository root. The dev container provides Python 3.11 and forwards port 8501. Once the server is running, open **Ports → Dashboard (8501) → Open in Browser**. Keep the forwarded port private when using trial data. [GitHub Codespaces port forwarding](https://docs.github.com/en/codespaces/developing-in-a-codespace/forwarding-ports-in-your-codespace)
 
-## Use PostgreSQL
+## Optional PostgreSQL mirror
 
-The data is loaded from 'cell-count.csv' in the repository root. It is either parsed and stored into PostgreSQL or SQLite, depending on the configuration (`.env` file). The connection uses SSL when `POSTGRES_SSLMODE` is set to `verify-full`, the default, or no SSL verification when it is set to `disable`, which is accepted only for a loopback host. With SSL enabled, `POSTGRES_SSLROOTCERT` can point at a CA bundle file to verify the server's identity.
+Use the mirror when collaborators need to query the validated trial tables from a shared PostgreSQL database. Provision the database first. For the first import, give the import role permission to create a schema in that database and choose an unused schema name in `POSTGRES_SCHEMA`.
 
-When `POSTGRES_DB` is missing on the server, `load_data.py` tries to create it before importing the CSV. The configured role needs `CREATEDB` and access to an existing database for this step. The loader uses `postgres` for that connection, or `template1` when `POSTGRES_DB` is `postgres`. Set `POSTGRES_MAINTENANCE_DB` to use a different existing database.
+Copy `.env.example` to `.env` and set `POSTGRES_HOST`, `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_KEY`, or supply them through the shell environment. The default `verify-full` setting verifies the server and its hostname. `POSTGRES_SSLROOTCERT` can point to the CA bundle for your server. Local tests can use `POSTGRES_SSLMODE=disable` on a loopback host.
+
+```sh
+.venv/bin/python -m pip install -r requirements-postgres.txt
+.venv/bin/python -m immune_analysis.postgres
+```
+
+The mirror validates the CSV in memory before connecting. It serializes refreshes within the schema and writes the replacement rows using `COPY` in one transaction. The loader, pipeline, and dashboard in the Quickstart always use SQLite.
 
 ## Outputs
 
-After `make pipeline`, open [the generated report](outputs/report.md): the required analyses, the exploratory checks, and links to every supporting table. [result.md](result.md) is the narrative findings.
+After `make pipeline`, open the generated report for the required analyses, exploratory checks, and links to supporting tables. [Generated report](outputs/report.md) · [Narrative findings](result.md)
 
 | File under `outputs/` | Contents |
 | --- | --- |
@@ -51,6 +56,7 @@ After `make pipeline`, open [the generated report](outputs/report.md): the requi
 | `baseline_count_checks.csv`, `total_count_correlations.csv` | Counts by cell type and cohort, plus between-visit correlations |
 | `permutation_checks.csv` | Residual permutation results for percentages and baseline counts |
 | `baseline_prediction.csv`, `prediction_contrasts.csv` | Held-out project scores, pooled confidence intervals, and paired AUROC differences |
+| `visit_trends.csv`, `visit_consistency.csv`, `replicate_prediction.csv` | Exploratory changes by visit, within-subject consistency, and held-out project scores for repeated draws |
 
 ### Repeatability
 
@@ -58,20 +64,20 @@ The exports are reproducible from the same `cell-count.csv`, code, and pinned en
 
 The database stores projects, subjects, samples, populations, and cell counts in separate tables. The `sample_summary` view divides each population count by the sample's total across all five populations. Samples whose counts sum to zero retain their count rows with an undefined percentage.
 
-The dashboard has four tabs. **Sample overview** shows one row per sample by default; turn on **One row per cell type** to see and download the five-column summary. **Miraclib response** holds the required rank test, boxplots, and the adjusted percentage comparisons. **Baseline cohort** shows the melanoma PBMC breakdowns by project, response, and sex, plus baseline total-cell counts. **Immune correlations** plots a Spearman ρ or log-ratio σ heatmap for the selected response group.
+The first three dashboard tabs follow the assignment. **Sample overview** shows one row per sample by default. Turn on **One row per cell type** for the five-column summary and download. **Miraclib response** contains five boxplots and the subject-level rank tests. **Baseline cohort** presents the melanoma PBMC breakdowns by project, response, and sex. **Response prediction** scores each project held out, including the comparison of one, two, and three draws from the same subject. **Change over visits** follows those subjects across the treatment period. **Immune correlations** plots the baseline relationships between cell types.
 
 ## Deploying the dashboard
 
-In SQLite mode, the dashboard builds `cell-count.db` from the CSV on first start if the file is missing. In PostgreSQL mode, run `make pipeline` to initialize the schema before starting the dashboard. For a hosted deployment, use `dashboard.py` as the entry point with Python 3.11.
+Build `cell-count.db` with `make pipeline` before launching the dashboard. For a hosted deployment, supply the generated database beside `dashboard.py`, use Python 3.11, and restrict dashboard access to authorized viewers.
 
 ## Troubleshooting
 
-`make pipeline` will not write into a database it did not build. If it reports that the expected tables and view are missing, the name is taken by something else or an earlier run stopped halfway. The message names the object and the command that clears it: `DROP SCHEMA <POSTGRES_SCHEMA> CASCADE` for PostgreSQL, `rm cell-count.db` for SQLite. Run `make pipeline` afterwards.
+The loader checks the SQLite application marker before replacing a file. If a previous version of this project created an unmarked `cell-count.db`, move it to a backup path and run `make pipeline` to build a marked replacement. SQLite readers that have already opened the database keep their original snapshot during a successful rebuild on Codespaces and other Unix systems.
 
-`make clean` removes `outputs/`, `cell-count.db`, and the `__pycache__` directories, and leaves the source CSV, `.env`, and `.venv` alone.
-
-A fresh checkout needs `cell-count.csv` in the repository root before `make pipeline` will run, since the CSV is not in Git.
+`make clean` removes `outputs/`, `cell-count.db`, and Python bytecode caches. Git excludes local credentials, the virtual environment, the trial CSV, and generated databases and reports. For a source-only submission archive, use `git archive` on the submitted commit.
 
 ## Verification
 
-Run `make test` after `make pipeline`. The suite re-reads `cell-count.csv`, rebuilds databases in temporary directories, and checks the files in `outputs/` against freshly computed results.
+Run `make test` after `make pipeline`. The suite checks the loaded data, rebuild and overwrite behavior, report reproducibility, and dashboard interactions. It uses the assignment CSV for checks against the reported cohort counts.
+
+The primary result uses subject-level Mann-Whitney tests and Holm adjustment. Exploratory adjusted models use statsmodels for least-squares inference with HC3 or subject-clustered standard errors. Exploratory prediction uses scikit-learn's L2-penalized logistic regression and fits the scaler within each training fold. Using library implementations reduces the numerical code the project maintains while keeping the model and validation design explicit.

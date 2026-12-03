@@ -4,33 +4,39 @@ import csv
 import os
 import sqlite3
 import subprocess
+import sys
 import unittest
 from contextlib import closing
+from functools import partial
+from importlib.util import find_spec
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
-from unittest.mock import MagicMock, Mock, call, patch
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
-import psycopg
 
 from immune_analysis.analysis import (
-    compare_adjusted_frequencies, compare_responses, compare_total_counts, holm_adjust, read_trial_data,
-    subject_frequencies, subject_visit_totals,
+    ALPHA, VISITS, compare_adjusted_frequencies, compare_responses, compare_total_counts, holm_adjust,
+    read_trial_data, subject_frequencies, subject_visit_totals,
 )
 from immune_analysis.correlations import (
     LOG_RATIO_SD, baseline_counts, compare_baseline_ratios, population_associations,
 )
 from immune_analysis.database import (
-    POPULATIONS, ROOT, SCHEMA_MARKER, SOURCE_PATH, check_postgres_schema, connect_postgres_for_import,
-    create_database, load_database, read_database, read_sqlite, verify_import,
+    APPLICATION_ID, POPULATIONS, ROOT, SCHEMA, SOURCE_PATH,
+    create_database, load_database, read_sqlite, verify_import,
 )
 from immune_analysis.report import OUTPUT_PATH, write_reports
+from immune_analysis.report_text import dataset_audit
+from immune_analysis.timecourse import (
+    AVERAGE_ALL, AVERAGE_TWO, INTERACTION_FAMILY, MODEL_TWO, TOTAL_CHANGE_ALL, TREND_FAMILY,
+    evaluate_replicate_prediction, subject_visit_panel, visit_consistency, visit_trends,
+)
 
 
 class _FakeResult:
-    """Stand in for a psycopg cursor result, without the keys attribute Mock adds."""
-
     def __init__(self, rows=(), record=None):
         self.rows, self.record = rows, record
 
@@ -49,28 +55,11 @@ class _FakeConnection:
         return self.results.pop(0)
 
 
-class PostgresProvisioningTests(unittest.TestCase):
-    @patch("immune_analysis.database.psycopg.connect")
-    def test_loader_creates_only_missing_database(self, connect):
-        options = {"dbname": 'trial"data', "host": "localhost"}
-        for exists in (False, True):
-            with self.subTest(exists=exists):
-                connect.reset_mock()
-                maintenance = MagicMock()
-                target = Mock()
-                maintenance.execute.return_value.fetchone.side_effect = [(exists,), (True,)]
-                connect.side_effect = [psycopg.OperationalError(), maintenance, target]
-
-                self.assertIs(connect_postgres_for_import(options, "postgres"), target)
-                self.assertEqual(connect.call_args_list, [
-                    call(**options), call(dbname="postgres", host="localhost", autocommit=True), call(**options),
-                ])
-                self.assertEqual(maintenance.execute.call_count, 1 if exists else 3)
-                if not exists:
-                    statement = maintenance.execute.call_args.args[0]
-                    self.assertEqual(statement.as_string(), 'CREATE DATABASE "trial""data"')
-
+@unittest.skipUnless(find_spec("psycopg") and find_spec("dotenv"), "PostgreSQL mirror dependencies are optional")
+class PostgresSchemaTests(unittest.TestCase):
     def test_schema_guard_names_the_fix(self):
+        from immune_analysis.postgres import SCHEMA_MARKER, check_postgres_schema
+
         relations = [
             ("projects", "r"), ("subjects", "r"), ("samples", "r"),
             ("populations", "r"), ("cell_counts", "r"), ("sample_summary", "r"),
@@ -81,7 +70,7 @@ class PostgresProvisioningTests(unittest.TestCase):
             check_postgres_schema(connection, "immune_analysis")
         message = str(caught.exception)
         self.assertIn("offending: sample_summary", message)
-        self.assertIn("DROP SCHEMA immune_analysis CASCADE", message)
+        self.assertIn("Use a new POSTGRES_SCHEMA", message)
 
 
 class PipelineTests(unittest.TestCase):
@@ -92,11 +81,10 @@ class PipelineTests(unittest.TestCase):
     def test_database_covers_every_input_sample(self):
         with SOURCE_PATH.open(newline="") as source:
             input_samples = {row["sample"] for row in csv.DictReader(source)}
-        with read_database() as (connection, placeholder):
+        with read_sqlite() as connection:
             stored_samples = {row[0] for row in connection.execute("SELECT sample FROM samples")}
             self.assertEqual(stored_samples, input_samples)
-            if placeholder == "?":
-                self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
 
         self.assertEqual(set(self.data.summary.columns), {"sample", "total_count", "population", "count", "percentage"})
         self.assertEqual(len(self.data.summary), 5 * len(input_samples))
@@ -124,20 +112,23 @@ class PipelineTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "expected 52500"):
                     verify_import(connection)
 
-    def test_direct_run_works_without_activating_the_virtualenv(self):
-        # The task wording is `python load_data.py`, no arguments and no -m, so an
-        # interpreter that never saw requirements.txt still has to load the data.
-        for interpreter in ("python3", "python"):
-            probe = subprocess.run([interpreter, "-c", "import psycopg"], capture_output=True)
-            if probe.returncode:
-                break
-        else:
-            self.skipTest("every interpreter on PATH already has the dependencies")
-
-        env = {**os.environ, "DATABASE_BACKEND": "sqlite"}
-        loaded = subprocess.run([interpreter, "load_data.py"], cwd=ROOT, env=env, capture_output=True, text=True)
-        self.assertEqual(loaded.returncode, 0, loaded.stderr)
-        self.assertIn("Loaded cell-count.db", loaded.stdout)
+    def test_direct_run_uses_sqlite_with_only_standard_library_and_postgres_settings(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            copyfile(ROOT / "load_data.py", root / "load_data.py")
+            (root / "immune_analysis").mkdir()
+            copyfile(ROOT / "immune_analysis" / "database.py", root / "immune_analysis" / "database.py")
+            with SOURCE_PATH.open() as source:
+                (root / SOURCE_PATH.name).write_text(next(source) + next(source))
+            (root / ".env").write_text("DATABASE_BACKEND=postgres\nPOSTGRES_HOST=invalid.example\n")
+            env = {**os.environ, "DATABASE_BACKEND": "postgres"}
+            loaded = subprocess.run(
+                [sys.executable, "-S", "load_data.py"], cwd=root, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(loaded.returncode, 0, loaded.stderr)
+            self.assertIn("Loaded cell-count.db", loaded.stdout)
+            with read_sqlite(root / "cell-count.db") as connection:
+                self.assertEqual(verify_import(connection)["samples"], 1)
 
     def test_loader_rejects_a_header_only_csv(self):
         with TemporaryDirectory() as directory:
@@ -172,7 +163,7 @@ class PipelineTests(unittest.TestCase):
                 load_database(SOURCE_PATH, foreign)
             message = str(caught.exception)
             self.assertIn("offending: cell_counts", message)
-            self.assertIn("Delete that file", message)
+            self.assertIn("Move it to a different path", message)
             self.assertIn("make pipeline", message)
 
             with self.assertRaisesRegex(FileNotFoundError, "repository root") as caught:
@@ -183,18 +174,80 @@ class PipelineTests(unittest.TestCase):
     def test_sqlite_access_requires_an_existing_trial_database(self):
         with TemporaryDirectory() as directory:
             database = Path(directory) / "unrelated.db"
-            with self.assertRaises(FileNotFoundError), read_database(database):
+            with self.assertRaises(FileNotFoundError), read_sqlite(database):
                 pass
             self.assertFalse(database.exists())
 
             with closing(sqlite3.connect(database)) as connection:
                 connection.execute("CREATE TABLE unrelated (value TEXT)")
             before = database.read_bytes()
-            with self.assertRaisesRegex(ValueError, "expected tables"), read_database(database):
+            with self.assertRaisesRegex(ValueError, "expected tables"), read_sqlite(database):
                 pass
             with self.assertRaisesRegex(ValueError, "expected tables"):
                 load_database(SOURCE_PATH, database)
             self.assertEqual(database.read_bytes(), before)
+
+    def test_loader_refuses_unmarked_database_with_the_exact_schema(self):
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "lookalike.db"
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.executescript(SCHEMA)
+                connection.execute("INSERT INTO projects VALUES ('unrelated')")
+            before = database.read_bytes()
+            with self.assertRaisesRegex(ValueError, "application marker"):
+                load_database(SOURCE_PATH, database)
+            self.assertEqual(database.read_bytes(), before)
+
+    def test_reader_keeps_its_snapshot_during_a_rebuild(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "trial.db"
+            source = root / "samples.csv"
+            with SOURCE_PATH.open() as original:
+                header, first, second = next(original), next(original), next(original)
+            source.write_text(header + first)
+            load_database(source, database)
+            with read_sqlite(database) as previous:
+                self.assertEqual(previous.execute("PRAGMA application_id").fetchone(), (APPLICATION_ID,))
+                source.write_text(header + first + second)
+                load_database(source, database)
+                self.assertEqual(verify_import(previous)["samples"], 1)
+                with read_sqlite(database) as current:
+                    self.assertEqual(verify_import(current)["samples"], 2)
+
+    def test_visit_analyses_reproduce_the_reported_estimates(self):
+        panel = subject_visit_panel(self.data.responses)
+        self.assertEqual(len(panel), 656 * len(VISITS))
+        self.assertFalse(panel.duplicated(["project", "subject", "time_from_treatment_start"]).any())
+
+        trends = visit_trends(panel).set_index(["contrast", "outcome"])
+        self.assertEqual(len(trends), 2 * 6)
+        cd4 = trends.loc[(TREND_FAMILY, "cd4_t_cell")]
+        self.assertAlmostEqual(cd4["slope_per_14_days"], 0.625039, places=5)
+        self.assertAlmostEqual(cd4["holm_p_value"], 0.142740, places=5)
+        b_cell = trends.loc[(INTERACTION_FAMILY, "b_cell")]
+        self.assertAlmostEqual(b_cell["slope_per_14_days"], -0.859407, places=5)
+        self.assertAlmostEqual(b_cell["holm_p_value"], 0.101315, places=5)
+        self.assertTrue(trends["holm_p_value"].ge(ALPHA).all())
+
+        consistency = visit_consistency(panel).set_index("outcome")
+        self.assertTrue(consistency["intraclass_correlation"].eq(0).all())
+        total = consistency.loc["total_count"]
+        self.assertAlmostEqual(total["subject_sd"], 0.0, places=3)
+        self.assertAlmostEqual(total["subject_sd_upper_95"], 882.47, places=1)
+        self.assertLess(total["subject_sd_upper_95"], total["within_visit_sd"])
+        self.assertAlmostEqual(total["within_visit_sd"], 5971.80, places=1)
+
+        replicates = evaluate_replicate_prediction(self.data.responses)
+        pooled = replicates.loc[replicates["held_out_project"].eq("Pooled")].set_index("predictors")
+        self.assertAlmostEqual(pooled.loc["Baseline total count", "auroc"], 0.662338, places=5)
+        self.assertAlmostEqual(pooled.loc[AVERAGE_ALL, "auroc"], 0.758805, places=5)
+        self.assertAlmostEqual(pooled.loc[AVERAGE_ALL, "gain_vs_baseline_auroc"], 0.096468, places=5)
+        self.assertGreater(pooled.loc[AVERAGE_ALL, "gain_ci_lower"], 0)
+        self.assertAlmostEqual(
+            pooled.loc[MODEL_TWO, "auroc"] - pooled.loc[AVERAGE_TWO, "auroc"], 0.0, delta=0.001,
+        )
+        self.assertLess(pooled.loc[TOTAL_CHANGE_ALL, "auroc"], 0.5)
 
     def test_response_analysis_uses_one_value_per_subject(self):
         frequencies = subject_frequencies(self.data.responses)
@@ -205,6 +258,28 @@ class PipelineTests(unittest.TestCase):
         self.assertFalse(results["significant"].any())
         cd4 = results.set_index("population").loc["cd4_t_cell"]
         self.assertAlmostEqual(cd4["holm_p_value"], 0.062111, places=5)
+
+    def test_report_handles_an_empty_response_cohort(self):
+        with TemporaryDirectory() as directory, SOURCE_PATH.open(newline="") as source:
+            root = Path(directory)
+            source_path = root / "input.csv"
+            reader = csv.DictReader(source)
+            row = next(reader)
+            with source_path.open("w", newline="") as fixture:
+                writer = csv.DictWriter(fixture, fieldnames=reader.fieldnames)
+                writer.writeheader()
+                writer.writerow({**row, "sample_type": "whole blood"})
+
+            database = root / "trial.db"
+            load_database(source_path, database)
+            data = read_trial_data(database, include_samples=True)
+            with patch("immune_analysis.report.dataset_audit", partial(dataset_audit, source_path=source_path)):
+                tables = write_reports(data, root)
+            self.assertEqual(len(tables["sample_summary"]), 5)
+            self.assertTrue(tables["response_comparison"]["p_value"].isna().all())
+            self.assertTrue(tables["visit_trends"]["slope_per_14_days"].isna().all())
+            report = (root / "report.md").read_text(encoding="utf-8")
+            self.assertIn("rank tests require usable percentages from both response groups", report)
 
     def test_holm_correction_preserves_order_and_caps_at_one(self):
         np.testing.assert_allclose(holm_adjust([0.03, 0.01, 0.95, 0.02]), [0.06, 0.04, 0.95, 0.06])
@@ -295,6 +370,14 @@ class PipelineTests(unittest.TestCase):
             pd.read_csv(OUTPUT_PATH / "total_count_comparison.csv"),
             compare_total_counts(subject_visit_totals(self.data.responses)),
         )
+        panel = subject_visit_panel(self.data.responses)
+        for name, table in (
+            ("visit_trends", visit_trends(panel)),
+            ("visit_consistency", visit_consistency(panel)),
+            ("replicate_prediction", evaluate_replicate_prediction(self.data.responses)),
+        ):
+            with self.subTest(table=name):
+                pd.testing.assert_frame_equal(pd.read_csv(OUTPUT_PATH / f"{name}.csv"), table, check_dtype=False)
 
     def test_full_report_rerun_matches_existing_exports(self):
         with TemporaryDirectory() as directory:
@@ -308,6 +391,9 @@ class PipelineTests(unittest.TestCase):
             report = (destination / "report.md").read_text(encoding="utf-8")
             self.assertIn("**No cell type** met the Holm-adjusted threshold", report)
             self.assertIn("[Prediction results by project](baseline_prediction.csv)", report)
+            self.assertIn("[Replicate prediction](replicate_prediction.csv)", report)
+            for name in ("visit_trends", "visit_consistency", "replicate_prediction"):
+                self.assertTrue((destination / f"{name}.csv").is_file())
             for artifact in sorted(destination.iterdir()):
                 with self.subTest(file=artifact.name):
                     self.assertEqual(artifact.read_bytes(), (OUTPUT_PATH / artifact.name).read_bytes())

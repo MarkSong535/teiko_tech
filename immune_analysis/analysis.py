@@ -5,9 +5,10 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-from scipy.stats import mannwhitneyu, t
+from scipy.stats import mannwhitneyu
+from statsmodels.regression.linear_model import OLS
 
-from .database import POPULATIONS, read_database
+from .database import DATABASE_PATH, POPULATIONS, read_sqlite
 
 ALPHA = 0.05
 COHORT = ("melanoma", "PBMC", "miraclib")
@@ -70,17 +71,16 @@ def read_frame(cursor, query, params=()):
     return pd.DataFrame.from_records(cursor.fetchall(), columns=[column[0] for column in cursor.description])
 
 
-def read_trial_data(database_path=None, *, include_samples=False):
-    with read_database(database_path) as (connection, placeholder), closing(connection.cursor()) as cursor:
+def read_trial_data(database_path=DATABASE_PATH, *, include_samples=False):
+    with read_sqlite(database_path) as connection, closing(connection.cursor()) as cursor:
         summary = read_frame(
             cursor,
             "SELECT sample, total_count, population, count, percentage "
             "FROM sample_summary ORDER BY sample, population",
         )
-        responses = read_frame(cursor, RESPONSE_QUERY.replace("?", placeholder), COHORT)
-        baseline_cohort = BASELINE_COHORT.replace("?", placeholder)
+        responses = read_frame(cursor, RESPONSE_QUERY, COHORT)
         baseline = {
-            name: read_frame(cursor, baseline_cohort + query, COHORT)
+            name: read_frame(cursor, BASELINE_COHORT + query, COHORT)
             for name, query in BASELINE_QUERIES.items()
         }
         cursor.execute("SELECT DISTINCT treatment FROM subjects ORDER BY treatment")
@@ -114,6 +114,21 @@ def holm_adjust(p_values):
     return adjusted
 
 
+def adjust_p_values(p_values):
+    """Holm-adjust a column of p-values, leaving rows without a test blank."""
+    p_values = pd.Series(p_values)
+    adjusted = pd.Series(holm_adjust(p_values.fillna(1)), index=p_values.index)
+    return adjusted.where(p_values.notna())
+
+
+def adjust_families(rows):
+    """Attach Holm-adjusted p-values within each named family of comparisons."""
+    results = pd.DataFrame(rows)
+    if not results.empty:
+        results["holm_p_value"] = results.groupby("family", sort=False)["p_value"].transform(adjust_p_values)
+    return results
+
+
 def compare_responses(frequencies):
     rows = []
     for population in POPULATIONS:
@@ -135,8 +150,7 @@ def compare_responses(frequencies):
     results = pd.DataFrame(rows)
     tested = results["p_value"].notna()
     # The correction family stays at five populations even if one group has no data.
-    adjusted = holm_adjust(results["p_value"].fillna(1))
-    results["holm_p_value"] = pd.Series(adjusted).where(tested)
+    results["holm_p_value"] = adjust_p_values(results["p_value"])
     results["significant"] = results["holm_p_value"].lt(ALPHA).astype("boolean").where(tested)
     return results
 
@@ -177,29 +191,19 @@ def adjusted_response_difference(outcomes):
         return result
 
     design = response_design(subjects)
-    values = outcomes.to_numpy(dtype=float)
-    coefficients, _, rank, _ = np.linalg.lstsq(design, values, rcond=None)
-    if rank < design.shape[1] or len(subjects) <= rank:
+    fitted = OLS(outcomes.to_numpy(dtype=float), design).fit()
+    if fitted.model.rank < design.shape[1] or fitted.df_resid <= 0:
+        return result
+    if np.isclose(fitted.get_influence().hat_matrix_diag, 1).any():
         return result
 
-    inverse = np.linalg.pinv(design)
-    leverage = (design * inverse.T).sum(axis=1)
-    if np.any(np.isclose(leverage, 1)):
+    robust = fitted.get_robustcov_results(cov_type="HC3", use_t=True)
+    if not np.isfinite(robust.bse[1]) or robust.bse[1] == 0:
         return result
-
-    # HC3 inflates each residual according to the observation's leverage.
-    residuals = values - design @ coefficients
-    standard_error = np.linalg.norm(inverse[1] * residuals / (1 - leverage))
-    if standard_error == 0:
-        return result
-
-    difference = coefficients[1]
-    degrees_of_freedom = len(subjects) - rank
-    margin = t.ppf(1 - ALPHA / 2, degrees_of_freedom) * standard_error
+    lower, upper = robust.conf_int(alpha=ALPHA)[1]
     return {
-        **result, "adjusted_difference": difference,
-        "ci_lower": difference - margin, "ci_upper": difference + margin,
-        "p_value": 2 * t.sf(abs(difference) / standard_error, degrees_of_freedom),
+        **result, "adjusted_difference": robust.params[1],
+        "ci_lower": lower, "ci_upper": upper, "p_value": robust.pvalues[1],
     }
 
 
@@ -219,8 +223,7 @@ def compare_adjusted_frequencies(responses):
             rows.append({"time_window": window, "population": population, **comparison})
 
     results = pd.DataFrame(rows)
-    p_values = results["p_value"]
-    results["holm_p_value"] = pd.Series(holm_adjust(p_values.fillna(1))).where(p_values.notna())
+    results["holm_p_value"] = adjust_p_values(results["p_value"])
     return results
 
 
@@ -237,8 +240,7 @@ def compare_total_counts(visit_totals):
         {"comparison": name, **adjusted_response_difference(counts)}
         for name, counts in contrasts.items()
     ])
-    p_values = results["p_value"]
-    results["holm_p_value"] = pd.Series(holm_adjust(p_values.fillna(1))).where(p_values.notna())
+    results["holm_p_value"] = adjust_p_values(results["p_value"])
     return results
 
 
